@@ -496,6 +496,41 @@ own, on the master session's go-ahead).
   (`distro.rs`), the `rfed.distro.*` custom types the name ledger knows, and
   comments naming today's RFed addresses in `ffi.rs` and `lxm_router.rs`.
 
+**Stage 3, the phones' bindings, 2026-11-24** (app-links 7fe445a; iOS
+adf6044, 634d937; Android 764c840). Stopped here for a question to James
+(below); stage 4 not started.
+
+- app-links `src/rfed_app.rs`: the standard in plain values (hex, JSON) for
+  both bindings: requests made from JSON by path, answers and pushes read, the
+  differences after a hello, the hello on the held link, the post stamp, the
+  alias and its wakes, the bridge, today's token removal, the Distro's
+  registration and announce, Distro Sync. 5 tests; the crate's 121 pass.
+- retichat-ffi `src/rfed.rs` (`retichat_rfed_*`) and retichat-jni
+  `src/rfed.rs` (`nativeRfed*`): the same calls over it, and `rfed_carrier`,
+  the router's propagation on the held link in the terms of LXMF-rust's hook.
+  The Android binding's three calls over what LXMF-rust removed are gone, so
+  it builds again. Both crates' own tests pass.
+- On the M5 (`tests/carrier/carrier_checks.py`, run `stage3-144904`, a release
+  build): 13 of 13. Two LXMF clients as the app runs one, each with the RFed
+  carrier on its held link to the new node: an upload by the router made SENT
+  by the node's `[true]`; the waiting message collected by the router's get
+  and taken in; a second pushed live and taken in.
+- Found: the router stamps an upload at the cost the node's
+  `lxmf.propagation` announce gives, as stock LXMF does, and the new node
+  keeps LXMF's own 16 (taking 8 for today's apps). On the M5, one core, a
+  release build, the two uploads took 2.7 s and 69 s with their stamps; a debug
+  build had not finished one in seven minutes. Today's phones stamp at the 8
+  today's node asks, which takes a moment. Distro Sync is stamped at the cost
+  less the flexibility (§5.5), so 8.
+- **Question for James.** Today a phone stamps each LXMF message it uploads
+  at its node's LXMF cost, 8, which takes a moment. The new node keeps LXMF's
+  cost of 16 and takes 8, and a moved phone, like any LXMF app, stamps at the
+  full 16: on the M5 an upload took from 3 s to over a minute, and a phone is
+  slower. Should the moved phones stamp at what the node takes (its cost less
+  its flexibility, 8: a change to our LXMF port's router, which stamps as
+  LXMF does), should the new node announce a lower LXMF cost (LXMF goes no
+  lower than 13), or are the slower sends accepted?
+
 **Stage 2, the phones' LXMF on the one link (answer 3), 2026-11-24**
 (app-links 90c26be, 3b3e205, 3cc50b0, 98e3faa).
 
