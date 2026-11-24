@@ -419,3 +419,39 @@ More are added here as the stages find them.
   relay, `/forget`, and every answer within 5 s.
 - Not yet: no app calls any of it (stage 4 on); the Distro announce, Distro
   Sync, wakes and LXMF are stage 2.
+
+**Stage 2, built and checked 2026-11-24** (app-links b90a808, de12fbd),
+without LXMF propagation, which waits for question 3.
+
+- `src/rfed.rs`: the alias's wake address; a wake read, and one opened with
+  the alias as a bridge's push carries it, with the push's id; the wake
+  address hosted, proving every packet that reaches it; `/register` and
+  `/unregister` at a bridge on a link identified with the alias
+  (`AppLinks::request_once_identified`, new); today's removal of a push
+  token (§11); the Distro's announce, made and signed with the Distro's key
+  as Reticulum makes one; the registration's signature; the Distro Sync
+  message and its stamp, at LXMF's terms read from the node's
+  `lxmf.propagation` announce. 22 unit tests; the crate's 113 pass.
+- Found while running: Reticulum-rust hands a request handler a msgpack
+  `bin` as its bytes themselves, and any other value as its msgpack
+  encoding, so `/lxmf/delivery` is read as the message as it is. And a
+  bridge's key may reach a device only after a while on a fresh network
+  (Reticulum holds back the announces a new connection brings): an app that
+  does not know its bridge's key asks for the path, and registers when the
+  answer comes (stage 4).
+- On the M5 with RFed-python d8b9ee8, today's node and the Apple bridge of
+  `push-new-form` (51adf14, pushes written to a file): 74 of 74 checks,
+  stages 1 and 2 together (run `stage2-131536`): the wake address hosted and
+  announced; a post's wake straight to the device, proved, then link, hello
+  and pull; the token at the bridge; a wake through the bridge, its push's
+  id and collapse id, opened with the alias, then link, hello and pull; no
+  push once the token is removed; today's form of the token removed (the old
+  address proved nothing, as question 4 says); the Distro's announce handed
+  in, sent on unchanged into the network, held by the node, with and without
+  a ratchet; a Distro Sync pushed to the other device and opened with the
+  Distro's key, not handed back to its sender, and one that waited, woke no
+  one and was pulled.
+- Not yet: a message for a Distro from outside, which comes by LXMF
+  propagation (with question 3); the Google bridge; the Distro Sync wake at 64
+  waiting; a wake address on a radio or a slow connection; no app calls any
+  of it.
