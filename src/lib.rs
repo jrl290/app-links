@@ -184,6 +184,7 @@ use reticulum_rust::transport::{AnnounceCallback, AnnounceHandler, Transport, BR
 use reticulum_rust::{hexrep, log, LOG_NOTICE};
 
 pub mod rfed;
+pub mod rfed_app;
 
 // ─── Public status constants ─────────────────────────────────────────────
 pub const APP_LINK_NONE: u8 = 0x00;
