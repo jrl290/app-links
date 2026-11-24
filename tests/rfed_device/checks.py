@@ -692,6 +692,29 @@ def main():
                 page and page.get("ok") and page.get("opened") == ["sync two"] and page.get("more") is False, page)
         print("      note: a message for the Distro from outside (LXMF propagation) is left for the propagation stage", flush=True)
 
+        # ── §8 LXMF on the link (James, answer 3: "Keep the one link") ──────
+        a_key = A.wait(lambda e: e.get("event") == "ready")["public_key"]
+        since = A.mark()
+        up1 = B.ask(f"LXMSEND {a_key} lxmf one", "upload")
+        c.check("8", "B uploads an LXMF message for A on its link, stamped at LXMF's terms: [true]",
+                up1 and up1.get("ok") and up1.get("worth", 0) >= up1.get("cost", 99), up1)
+        push = A.wait(lambda e: e.get("event") == "push" and e.get("path") == "/lxmf/delivery" and e.get("opened") == "lxmf one", since)
+        c.check("8", "A, holding its link, is pushed it on /lxmf/delivery and opens it", push, A.events[-3:])
+        c.check("3.4", "the push names the message by LXMF's transient id, the hash with no stamp",
+                push and up1 and push.get("transient_id") == up1.get("transient_id"), (push, up1))
+
+        close_link(A)
+        up2 = B.ask(f"LXMSEND {a_key} lxmf two", "upload")
+        c.check("8", "B uploads a second while A holds no link: [true]", up2 and up2.get("ok"), up2)
+        hello = open_link(A)
+        c.check("3.2", "A's hello says LXMF holds 2 for it: the one pushed stays until a get reports it had",
+                hello and hello.get("lxmf_held") == 2, hello)
+        got = A.ask(f"LXMGET {up1['transient_id'] if up1 else '-'}", "lxmget")
+        c.check("8", "A's get on the link lists both, fetches the one it lacks and opens it, and reports the other had",
+                got and got.get("ok") and len(got.get("listed") or []) == 2 and got.get("opened") == ["lxmf two"] and got.get("haves") == 1, got)
+        hello = A.ask("HELLO", "hello")
+        c.check("8", "the node lets go of both: A's next hello says LXMF holds none for it", hello and hello.get("lxmf_held") == 0, hello)
+
         # ── §1 ───────────────────────────────────────────────────────────────
         took = [e.get("took") for d in (A, B) for e in d.events if e.get("took") is not None]
         slow = [t for t in took if float(t) > 5.0]

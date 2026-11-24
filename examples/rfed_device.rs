@@ -40,6 +40,8 @@
 //!   OLDREG <bridge> <token>    today's registration at apns.register (to set up a check)
 //!   OLDREMOVE <bridge>         today's removal at apns.unregister, with a proof asked -> oldremove
 //!   WAKEPUSH <hex>             a wake as a bridge's push carries it (base64 decoded) -> wake
+//!   LXMSEND <public key> <text>  an LXMF message for that device, uploaded on the link -> upload
+//!   LXMGET [had ids|-]         LXMF's get on the link: list, get, then report what it has -> lxmget
 //!   AUTO <0|1>                 on a wake from its node: link, hello, pull what waits
 //!   FORGET                     /forget                              -> answer
 //!   REFUSE <0|1>               answer pushes [false, "failed"] while 1
@@ -238,14 +240,33 @@ impl Device {
         self.distro.lock().unwrap().as_ref().map(|d| rfed::distro_address(d.hash.as_ref().unwrap()))
     }
 
-    /// The text of a message for its Distro, opened with the Distro's key.
+    /// The text of a message for its Distro, opened with the Distro's key, or
+    /// for its own Device Address, opened with its own. A message LXMF hands
+    /// back may still end in its 32-byte stamp: tried without it too.
     fn open_distro_message(&self, message: &[u8]) -> Option<String> {
         let (address, part) = rfed::split_distro_message(message)?;
-        if Some(address) != self.distro_address() {
+        let mut key = if Some(address) == self.distro_address() {
+            self.distro.lock().unwrap().clone()?
+        } else if address == self.device_address() {
+            self.identity.clone()
+        } else {
             return None;
-        }
-        let mut distro = self.distro.lock().unwrap().clone()?;
-        distro.decrypt(part).ok().map(|plain| String::from_utf8_lossy(&plain).into_owned())
+        };
+        let plain = key.decrypt(part).ok().or_else(|| part.len().checked_sub(32).and_then(|end| key.decrypt(&part[..end]).ok()))?;
+        Some(String::from_utf8_lossy(&plain).into_owned())
+    }
+
+    fn device_address(&self) -> Address {
+        Destination::hash(self.identity.hash.as_deref(), "lxmf", &["delivery"]).try_into().expect("16")
+    }
+
+    /// One carried request of LXMF's get, waited for within a test's bound.
+    fn get_step(&self, data: Vec<u8>) -> Option<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        rfed::carry_get(&self.node_link, data, Box::new(move |answer| {
+            let _ = tx.send(answer);
+        }));
+        rx.recv_timeout(TEST_BOUND).ok().flatten()
     }
 
     /// The cost that applies to this device's posts: a VIP's own from the
@@ -519,6 +540,7 @@ fn main() {
         ("device", js(&hex(&device_address))),
         ("identity", js(&hex(&identity_hash))),
         ("node_link", js(&hex(&node_link))),
+        ("public_key", js(&hex(&device.identity.get_public_key().expect("key")))),
     ]);
 
     for line in std::io::stdin().lock().lines() {
@@ -739,6 +761,89 @@ fn main() {
             ["WAKEPUSH", encrypted] => {
                 let wake = unhex(encrypted).and_then(|bytes| Wake::open(&d.alias(), &bytes));
                 device.on_wake(wake, "push");
+            }
+            ["LXMSEND", key, text @ ..] => {
+                let Some(recipient) = unhex(key).and_then(|k| Identity::from_public_key(&k).ok()) else {
+                    say(&[("event", js("upload")), ("ok", "false".into()), ("reason", js("not a public key"))]);
+                    continue;
+                };
+                // What the router uploads (§8): LXMF's packed upload,
+                // [timebase, [message + stamp]], the message for the recipient's
+                // Device Address with a part encrypted to it, and LXMF's
+                // propagation stamp over the message at the node's terms. Here
+                // the part is the text alone: the node never reads it.
+                let mut message = rfed::distro_address(recipient.hash.as_ref().unwrap()).to_vec();
+                message.extend(recipient.encrypt(text.join(" ").as_bytes()).expect("encrypted"));
+                let Some(cost) = rfed::heard_propagation(&d.node_identity).map(|t| t.asks()) else {
+                    say(&[("event", js("upload")), ("ok", "false".into()), ("reason", js("LXMF's terms at the node are not known"))]);
+                    continue;
+                };
+                let transient = rfed::transient_id(&message);
+                let (Some(stamp), worth) = reticulum_rust::lxstamper::generate_stamp(&transient, cost, reticulum_rust::lxstamper::WORKBLOCK_EXPAND_ROUNDS_PN) else {
+                    say(&[("event", js("upload")), ("ok", "false".into()), ("reason", js("no stamp"))]);
+                    continue;
+                };
+                let mut stamped = message.clone();
+                stamped.extend_from_slice(&stamp);
+                let timebase = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+                let (tx, rx) = mpsc::channel();
+                rfed::carry_upload(&node_link, rfed::propagation_upload(timebase, &stamped), Box::new(move |outcome| {
+                    let _ = tx.send(outcome);
+                }));
+                let outcome = rx.recv_timeout(TEST_BOUND).ok();
+                say(&[
+                    ("event", js("upload")),
+                    ("ok", matches!(outcome, Some(rfed::UploadOutcome::Held)).to_string()),
+                    ("outcome", js(&format!("{outcome:?}"))),
+                    ("cost", cost.to_string()),
+                    ("worth", worth.to_string()),
+                    ("transient_id", js(&hex(&transient))),
+                ]);
+            }
+            ["LXMGET", rest @ ..] => {
+                // The router's two-phase get, as LXMF's client does it, each
+                // request carried on the link (§8): the list, the wanted, then
+                // what was had, so the node lets go of it.
+                let had: Vec<Vec<u8>> = rest.first().filter(|w| **w != "-").map_or(Vec::new(), |w| w.split(',').filter_map(unhex).collect());
+                let listed = d.get_step(vec![0x92, 0xc0, 0xc0]).and_then(|a| rfed::read_propagation_get(&a).ok());
+                let ids: Vec<Vec<u8>> = match &listed {
+                    Some(rmpv::Value::Array(items)) => items.iter().filter_map(|i| match i {
+                        rmpv::Value::Binary(b) => Some(b.clone()),
+                        _ => None,
+                    }).collect(),
+                    _ => {
+                        say(&[("event", js("lxmget")), ("ok", "false".into()), ("list", js(&format!("{listed:?}")))]);
+                        continue;
+                    }
+                };
+                let wants: Vec<Vec<u8>> = ids.iter().filter(|i| !had.contains(i)).cloned().collect();
+                let haves: Vec<Vec<u8>> = ids.iter().filter(|i| had.contains(i)).cloned().collect();
+                let ids_value = |l: &[Vec<u8>]| rmpv::Value::Array(l.iter().map(|i| rmpv::Value::Binary(i.clone())).collect());
+                let mut opened = Vec::new();
+                if !wants.is_empty() || !haves.is_empty() {
+                    let mut data = Vec::new();
+                    rmpv::encode::write_value(&mut data, &rmpv::Value::Array(vec![ids_value(&wants), ids_value(&haves), rmpv::Value::from(1000)])).unwrap();
+                    match d.get_step(data).and_then(|a| rfed::read_propagation_get(&a).ok()) {
+                        Some(rmpv::Value::Array(messages)) => {
+                            for m in messages {
+                                if let rmpv::Value::Binary(m) = m {
+                                    opened.push(d.open_distro_message(&m));
+                                }
+                            }
+                        }
+                        other => say(&[("event", js("lxmget")), ("ok", "false".into()), ("get", js(&format!("{other:?}")))]),
+                    }
+                    let mut data = Vec::new();
+                    rmpv::encode::write_value(&mut data, &rmpv::Value::Array(vec![rmpv::Value::Nil, ids_value(&wants)])).unwrap();
+                    d.get_step(data);
+                }
+                say(&[
+                    ("event", js("lxmget")),
+                    ("ok", "true".into()),
+                    ("listed", list(ids.iter().map(|i| js(&hex(i))))),
+                    ("opened", list(opened.iter().map(|o| null_or(o.as_ref(), |t| js(t))))),
+                    ("haves", haves.len().to_string()),
+                ]);
             }
             ["AUTO", on] => {
                 d.auto.store(*on == "1", Ordering::SeqCst);

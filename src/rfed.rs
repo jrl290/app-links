@@ -995,6 +995,122 @@ pub fn distro_sync_worth(marked_message_and_stamp: &[u8]) -> Option<u32> {
     Some(reticulum_rust::lxstamper::stamp_value(&workblock, &marked_message_and_stamp[at..]))
 }
 
+// ── §8 LXMF propagation on the link ─────────────────────────────────────────
+
+/// How an upload on `/propagation/upload` ended (§8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadOutcome {
+    /// `[true]`: the node holds the message, also where LXMF held it already.
+    Held,
+    /// `[false, reason]`: the node refused it (`stamp_invalid`, `invalid`,
+    /// `too_large`, or one of §3.3's).
+    Refused(String),
+    /// Nothing that proves the upload: no answer came (the request failed by
+    /// its own events, or the link closed first), or one of another form.
+    NotProved,
+}
+
+impl UploadOutcome {
+    /// Read the answer to `/propagation/upload`, or its absence.
+    pub fn read(answer: Option<&[u8]>) -> Self {
+        match answer.map(read_accepted) {
+            Some(Ok(())) => Self::Held,
+            Some(Err(NotAccepted::Refused(reason))) => Self::Refused(reason),
+            _ => Self::NotProved,
+        }
+    }
+}
+
+/// Carry one upload of the router's on the held link to `node_link` (§8):
+/// `/propagation/upload` with LXMF's packed upload as it is
+/// (`[timebase, [message]]`, one msgpack value). `done` is told how it ended,
+/// once, on a thread of the link's, never from inside this call: the router
+/// may hold its own lock while it hands the upload over.
+pub fn carry_upload(node_link: &Address, packed_upload: Vec<u8>, done: Box<dyn FnOnce(UploadOutcome) + Send>) {
+    request_on_held_link(node_link, path::PROPAGATION_UPLOAD, packed_upload, Box::new(move |answer: Option<Vec<u8>>| {
+        done(UploadOutcome::read(answer.as_deref()))
+    }));
+}
+
+/// Carry one request of the router's message get on the held link to
+/// `node_link` (§8): `/propagation/get` with the data of LXMF's `/get`. `done`
+/// gets LXMF's answer as the node handed it on, or `None` when none came or
+/// the node refused it with RFed's `[false, reason]`; once, never from inside
+/// this call.
+pub fn carry_get(node_link: &Address, get_data: Vec<u8>, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+    request_on_held_link(node_link, path::PROPAGATION_GET, get_data, Box::new(move |answer: Option<Vec<u8>>| {
+        done(answer.filter(|bytes| read_propagation_get(bytes).is_ok()))
+    }));
+}
+
+/// One request on the held link to `node_link`, decided by its own events:
+/// its answer, its failure, or the link's close. On a fast route
+/// (DESIGN_PRINCIPLES §1) the wait from the request to the first sign of its
+/// answer, and between the progress events of an answer or upload that
+/// travels as a Resource, is watched against 5 seconds and asserted when over;
+/// a Resource's whole transfer is not measured, and the watch decides nothing
+/// (§1, bulk transfers). On a slow route nothing is watched ("LoRa
+/// connections").
+fn request_on_held_link(node_link: &Address, path: &'static str, data: Vec<u8>, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+    use reticulum_rust::link::RequestReceipt;
+    use std::sync::Mutex;
+
+    let done = Arc::new(Mutex::new(Some(done)));
+    let finish = {
+        let done = done.clone();
+        move |answer: Option<Vec<u8>>| {
+            if let Some(done) = done.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                done(answer);
+            }
+        }
+    };
+    let Some(link) = crate::AppLinks::get_handle(node_link) else {
+        // No link handed out: the request fails at once, on a thread of its
+        // own, as the caller's contract asks.
+        std::thread::spawn(move || finish(None));
+        return;
+    };
+    let watch = (crate::AppLinks::route_speed(node_link) == crate::ROUTE_FAST).then(|| {
+        let watch = crate::ResourceSilenceWatch::new(format!("{path} to {}", reticulum_rust::hexrep(node_link, false)));
+        // NEVER REMOVE EVER — see DESIGN_PRINCIPLES.md §1
+        (watch.on_progress())(crate::SendProgress::Advertised);
+        watch
+    });
+    let on_answer: Arc<dyn Fn(RequestReceipt) + Send + Sync> = {
+        let (finish, watch) = (finish.clone(), watch.clone());
+        Arc::new(move |receipt: RequestReceipt| {
+            if let Some(watch) = &watch {
+                watch.delivered();
+                watch.finish();
+            }
+            finish(receipt.response);
+        })
+    };
+    let on_failed: Arc<dyn Fn(RequestReceipt) + Send + Sync> = {
+        let (finish, watch) = (finish.clone(), watch.clone());
+        Arc::new(move |_receipt: RequestReceipt| {
+            if let Some(watch) = &watch {
+                watch.finish();
+            }
+            finish(None);
+        })
+    };
+    let on_progress: Option<Arc<dyn Fn(RequestReceipt) + Send + Sync>> = watch.clone().map(|watch| {
+        let progress = watch.on_progress();
+        Arc::new(move |receipt: RequestReceipt| progress(crate::SendProgress::Fraction(receipt.progress)))
+            as Arc<dyn Fn(RequestReceipt) + Send + Sync>
+    });
+    // The request's send waits on the link's actor: off the caller's thread.
+    std::thread::spawn(move || {
+        if link.request(path.to_owned(), data, Some(on_answer), Some(on_failed), on_progress).is_err() {
+            if let Some(watch) = &watch {
+                watch.finish();
+            }
+            finish(None);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,6 +1526,33 @@ mod tests {
         assert_eq!(split_distro_message(&message), Some((a(7), &b"the part encrypted to the Distro"[..])));
         assert_eq!(split_distro_message(&a(7)), None);
         assert_eq!(transient_id(&message).to_vec(), reticulum_rust::identity::full_hash(&message));
+    }
+
+    #[test]
+    fn an_uploads_answer_says_held_refused_or_nothing() {
+        assert_eq!(UploadOutcome::read(Some(&push_answer(true))), UploadOutcome::Held);
+        let refused = pack(&Value::Array(vec![Value::Boolean(false), Value::from("stamp_invalid")]));
+        assert_eq!(UploadOutcome::read(Some(&refused)), UploadOutcome::Refused("stamp_invalid".into()));
+        assert_eq!(UploadOutcome::read(None), UploadOutcome::NotProved);
+        // Today's answers prove nothing at a node of the standard.
+        assert_eq!(UploadOutcome::read(Some(&[0xc3])), UploadOutcome::NotProved);
+        assert_eq!(UploadOutcome::read(Some(&[0x91, 0xcc, 0xf5])), UploadOutcome::NotProved);
+    }
+
+    #[test]
+    fn with_no_link_a_carried_request_fails_once_and_not_from_inside_the_call() {
+        use std::sync::mpsc;
+        let caller = std::thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        carry_upload(&a(0x6e), vec![0x92], Box::new(move |outcome| {
+            tx.send((outcome, std::thread::current().id())).unwrap();
+        }));
+        let (outcome, thread) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told");
+        assert_eq!(outcome, UploadOutcome::NotProved);
+        assert_ne!(thread, caller, "never from inside the call");
+        let (tx, rx) = mpsc::channel();
+        carry_get(&a(0x6e), vec![0x92, 0xc0, 0xc0], Box::new(move |answer| tx.send(answer).unwrap()));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told"), None);
     }
 
     #[test]
