@@ -253,7 +253,7 @@ impl Device {
             return None;
         };
         let plain = key.decrypt(part).ok().or_else(|| part.len().checked_sub(32).and_then(|end| key.decrypt(&part[..end]).ok()))?;
-        Some(String::from_utf8_lossy(&plain).into_owned())
+        Some(String::from_utf8_lossy(&plain).trim_end_matches('\0').to_owned())
     }
 
     fn device_address(&self) -> Address {
@@ -772,8 +772,13 @@ fn main() {
                 // Device Address with a part encrypted to it, and LXMF's
                 // propagation stamp over the message at the node's terms. Here
                 // the part is the text alone: the node never reads it.
+                // LXMF takes nothing as short as its own overhead (two
+                // addresses, a signature, a time and a frame: 112 bytes), so
+                // the text goes padded to the size of a real message.
+                let mut plaintext = text.join(" ").into_bytes();
+                plaintext.resize(plaintext.len() + 128, 0);
                 let mut message = rfed::distro_address(recipient.hash.as_ref().unwrap()).to_vec();
-                message.extend(recipient.encrypt(text.join(" ").as_bytes()).expect("encrypted"));
+                message.extend(recipient.encrypt(&plaintext).expect("encrypted"));
                 let Some(cost) = rfed::heard_propagation(&d.node_identity).map(|t| t.asks()) else {
                     say(&[("event", js("upload")), ("ok", "false".into()), ("reason", js("LXMF's terms at the node are not known"))]);
                     continue;

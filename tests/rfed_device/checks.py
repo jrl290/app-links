@@ -637,8 +637,8 @@ def main():
             removed = wait_bridge_line(a.run, lambda l: "apns.unregister" in l and "removed" in l and B.address in l, since=mark)
             c.check("11", "B's removal in today's form takes its old token, filed under its Device Address, off the bridge",
                     removed, bridge_lines(a.run)[-3:])
-            print(f"      note: today's removal address proved the packet: {removal and removal.get('proved')}"
-                  " (James 11-24: the bridges are to prove it; not built yet)", flush=True)
+            c.check("11", "the bridge's old removal address proves the removal (James, answer 4; push-new-form 0c5bf8e)",
+                    removal and removal.get("proved") is True, removal)
             open_link(B)
         else:
             print("      note: no bridge given: the bridge's checks were not run", flush=True)
