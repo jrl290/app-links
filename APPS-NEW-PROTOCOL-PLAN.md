@@ -226,8 +226,14 @@ answered `[true]` or `[false, reason]`, and `/propagation/get` as LXMF's
 announce. Any LXMF client may also use `lxmf.propagation` itself.
 
 - Today the router's propagation goes on rfed.link through the RFed carrier
-  inside LXMF-rust, and the Distro Sync proof rides in the upload. Which way
-  the moved phones go is question 3.
+  inside LXMF-rust, and the Distro Sync proof rides in the upload. James
+  (answer 3): the phones keep the one link.
+- Shared Rust: the RFed carrier: the upload on `/propagation/upload`, read
+  `[true]` or `[false, reason]`, and the router's get on `/propagation/get`,
+  handed back as LXMF answered it.
+- LXMF-rust: the router keeps a hook through which it hands its upload and its
+  get to the app's link, in LXMF's own terms; the RFed carrier, the reading of
+  today's node announce and their FFI leave the port.
 - Web: `/propagation/stream/open` goes; `/get` and the upload stay.
 
 ### §10 Renewal
@@ -245,8 +251,9 @@ days are over.
 - Only version-3 nodes (§2 above).
 - The old push token is removed at the bridge in the old form (a map
   `{subscriber_hash: Device Address}` to `apns.unregister` or
-  `fcm.unregister`) before the token is registered in the new form
-  (question 4).
+  `fcm.unregister`) before the token is registered in the new form. The
+  bridge will prove it (answer 4).
+- The old node is told once to forget the device (answer 5).
 
 ## 3. What of today's protocol goes
 
@@ -286,17 +293,23 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
    No app changes.
 2. **Distros, wakes and LXMF, in the shared Rust.** The alias, opening a wake,
    the bridge's requests, the device's own wake address; the Distro's
-   announce, its pull and Distro Sync; propagation by the way question 3
-   chooses. Checks: unit tests; the scripted device against the new node and
-   the bridges of `push-new-form` with pushes written to a file, not sent: a
-   wake through a bridge, one straight to the device, a Distro message and a
-   Distro Sync message between two devices.
+   announce, its pull and Distro Sync; the phones' LXMF on the one link
+   (answer 3): the RFed carrier in app-links, and the router's hook in
+   LXMF-rust in LXMF's own terms. Checks: unit tests; the scripted device
+   against the new node and the bridges of `push-new-form` with pushes written
+   to a file, not sent: a wake through a bridge, one straight to the device, a
+   Distro message and a Distro Sync message between two devices, an LXMF
+   message uploaded on the link, pushed live, and collected with the get.
 3. **The phones' bindings.** One set of calls in retichat-ffi and
    retichat-jni over stages 1 and 2. Checks: unit tests; compile-only builds
    for an iOS device and for Android.
 4. **iOS moves.** RfedLink, RfedChannelClient, RfedDistroClient,
    RfedNotifyRegistrar, RfedCollect, MeshWake, ApnsTokenRegistrar, the
-   notification extension, the default node. Checks: the moved app in a
+   notification extension; the default node, kept in one place (answer 1);
+   the switch from an old-version node to the default, told to the user
+   (answer 2); the old token's removal, proved by the bridge, before the new
+   registration (answer 4); the old node told once to forget the device
+   (answer 5). Checks: the moved app in a
    simulator on the M5 against the new node: channels, a Distro with a
    scripted second device, a wake through the bridge into a file, chats both
    ways; then beside today's node and today's app (the side-by-side rig of
@@ -314,7 +327,9 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
 ## 5. What the update does to someone who updates
 
 - **Their node.** The moved app uses only a version-3 node, so it is released
-  only once one runs in production (question 1).
+  only once one runs in production: the new node beside today's on the NAS
+  (answer 1). A user whose chosen node is of the old version is moved to the
+  default node and told so (answer 2).
 - **What waits for them at the old node.** The moved app does not speak to
   the old node again. Posts and Distro messages there reach the new node by
   the transition sync, where the new node lists the old one in its settings
@@ -324,9 +339,8 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
   LXMF messages for their Device Address in the old node's store reach the
   new node by LXMF's own sync between the two nodes (§11: the new node takes
   stamps of 8). So nothing is lost if the production setup lists the old node
-  at the new one and the two LXMF nodes peer. Left at the old node: its rows
-  for the device (subscriptions, Distro registration, relay rows) and a queue
-  that stops at its limit (question 5).
+  at the new one and the two LXMF nodes peer. The app tells the old node once
+  to forget the device, at the first start after the update (answer 5).
 - **Their old push token.** Removed at the bridge in the old form, then
   registered in the new form under the alias's wake address (§11, §6.4). From
   then on the bridge drops the old node's wakes for that device, and the new
@@ -345,41 +359,33 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
 - **Chats, Groups, names, photos and reactions** do not change: they are LXMF
   and rules between clients.
 
-## 6. Questions for James
+## 6. James's answers
 
-None of these holds up stage 1.
+James answered all five on 2026-11-24 (in the Retichat Master Session); the
+quoted words are the options he chose.
 
-1. **The default node.** Today the apps' default RFed node is the NAS's node,
-   an old-version node, and a user may type another one into Settings. A moved
-   app can use only a version-3 node, and an old app only an old-version
-   node. Should the moved apps default to a new-version node run beside
-   today's on the NAS, under an identity of its own, each node listing the
-   other for the transition? Needed before stage 4 is released.
-2. **A chosen node of the old version.** Today the app uses whatever node the
-   user typed in, whatever it announces. When the node a user chose announces
-   an old version, should the moved app say so and use no node, or use its
-   default node?
-3. **Where a phone's LXMF messages go.** Today a phone sends and fetches its
-   LXMF messages on its one link to RFed, through code inside our LXMF port.
-   The standard allows the same on the link, or the node's LXMF address as
-   any LXMF app uses it. Keeping the link means the carrier moves out of the
-   LXMF port into app-links, with the new answers; the LXMF address means a
-   second link while messages go and come, and no RFed code for it at all.
-   Which?
-4. **Knowing that the old push token was removed.** Today the bridges' old
-   removal addresses (`apns.unregister`, `fcm.unregister`) answer nothing and
-   prove nothing, so an app cannot know its removal arrived. The standard has
-   an updated app remove its old token there before it registers the new form
-   (§11). Is one removal sent on a link to that address enough (the link coming
-   up shows the bridge is there, not that it took the removal), or should the
-   bridges' old removal address prove what it takes (a change on the bridges'
-   branch, which this work does not touch)?
-5. **The old node's rows for an updated device.** Today the old node keeps a
-   device's subscriptions, Distro registration and relays with no end. After
-   the update nothing tells it the device has gone: it keeps queuing items for
-   the device up to its limit and sends wakes the bridge then drops. Should the
-   moved app tell its old node once to forget it, with today's requests (that
-   bit of old code kept for one start), or leave the old node as it is?
+1. **The default node: "Yes, default to a new node beside today's".** The
+   moved apps default to a new-version node run beside today's node on the
+   NAS, under an identity of its own; each node lists the other for the
+   transition. That node is not deployed yet (James schedules it). Until then
+   the default stays in the one place the app takes it from, and the test
+   node stands in. Stage 4 on.
+2. **A chosen node of the old version: "Use the default".** When the node a
+   user chose announces an old version, the moved app switches to its default
+   node and tells the user it did. Stage 4 on.
+3. **Where a phone's LXMF messages go: "Keep the one link".** The phones send
+   and collect their LXMF messages on the one RFed link, with §8's answers.
+   The carrier moves out of LXMF-rust into app-links, and what stays in
+   LXMF-rust carries no RFed names or forms. Part of stage 2.
+4. **The old push token: "Bridge confirms it".** The bridges' old removal
+   addresses (`apns.unregister`, `fcm.unregister`) will prove what they take
+   (the standard's line and the bridges' change are the standard session's).
+   The app sends the removal, and a missing proof is logged and acted on as an
+   event. What the app does on a missing proof is still to decide: a second
+   send would be a retry, which is James's call. Stage 4 on.
+5. **The old node's records: "Tell it once".** On the first start after the
+   update, the moved app tells its old node once to forget it, with today's
+   request kept for just that. Stage 4 on.
 
 ## 7. Points the standard leaves open
 
