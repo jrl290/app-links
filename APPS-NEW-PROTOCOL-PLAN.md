@@ -393,3 +393,26 @@ For the session that owns the standard; the apps build what it says meanwhile.
    acknowledgement (question 4).
 
 More are added here as the stages find them.
+
+## 8. Where it stands
+
+**Stage 1, built and checked 2026-11-24** (app-links b59a55b, 15680d2).
+
+- `src/rfed.rs`: the forms above; 16 unit tests. The whole crate's 106 tests
+  pass.
+- The held link's opening (`LinkOpening`, `AppLinks::set_link_opening`,
+  `AppLinks::repeat_opening`). Found while building: `AppLinks::status`
+  reported a held link ACTIVE from the link's own state, so an app waiting
+  for ACTIVE could have sent a request while the hello was still on its way,
+  and been refused `no_hello`. Now a link whose opening is not yet accepted is
+  reported ESTABLISHING and its handle is not handed out.
+- On the M5, `tests/rfed_device/run.sh` with RFed-python d8b9ee8 and today's
+  node (the build of 11-23 that production runs), all on 127.0.0.1: 42 of 42
+  checks passed (run `stage1-124225`): the version check against today's node,
+  the hello and its lists, the cost from the announce and a VIP's own,
+  subscribing, posts with and without a stamp, live pushes to both devices
+  and the poster, a refused push queued and pulled, what waited while a
+  device held no link, unsubscribing, a Distro's registration and pull, a
+  relay, `/forget`, and every answer within 5 s.
+- Not yet: no app calls any of it (stage 4 on); the Distro announce, Distro
+  Sync, wakes and LXMF are stage 2.
