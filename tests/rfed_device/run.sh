@@ -1,0 +1,18 @@
+#!/bin/zsh
+# Stage 1 of APPS-NEW-PROTOCOL-PLAN.md on this machine: builds the scripted
+# device (examples/rfed_device.rs) and runs tests/rfed_device/checks.py
+# against a node of RFed's standard, on 127.0.0.1 only.
+#
+#   tests/rfed_device/run.sh <RFed-python folder> <python with RNS and LXMF> [today's rfed program]
+#
+#   RFED_RUN=dir   the run's folder (default target/rfed_device_runs/<time>)
+#
+# Exit 0 only if every check passes.
+set -u
+cd "$(dirname "$0")/../.."
+[ $# -ge 2 ] || { echo "usage: $0 <RFed-python folder> <python> [today's rfed]"; exit 2; }
+cargo build --offline --quiet --example rfed_device || exit 1
+RUN="${RFED_RUN:-$PWD/target/rfed_device_runs/$(date +%Y%m%d-%H%M%S)}"
+PY="$2"
+exec "$PY" tests/rfed_device/checks.py --device target/debug/examples/rfed_device \
+  --rfed-python "$1" --python "$PY" --rnsd "$(dirname "$PY")/rnsd" --run "$RUN" ${3:+--old-node "$3"}

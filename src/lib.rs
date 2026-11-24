@@ -183,6 +183,8 @@ use reticulum_rust::packet::{self, Packet};
 use reticulum_rust::transport::{AnnounceCallback, AnnounceHandler, Transport, BROADCAST};
 use reticulum_rust::{hexrep, log, LOG_NOTICE};
 
+pub mod rfed;
+
 // ─── Public status constants ─────────────────────────────────────────────
 pub const APP_LINK_NONE: u8 = 0x00;
 pub const APP_LINK_PATH_REQUESTED: u8 = 0x01;
@@ -757,12 +759,73 @@ fn msgpack_bool(value: bool) -> Vec<u8> {
     vec![if value { 0xc3 } else { 0xc2 }]
 }
 
-fn register_outbound_handlers(destination: &mut Destination, setup: &OutboundLinkSetup) {
+/// What a held outbound link to one destination sends first, right after its
+/// LINKIDENTIFY, for a protocol that asks for it: RFed's standard, whose
+/// device says `/hello` before anything else ([`rfed::hello_opening`]). The
+/// link is reported ACTIVE only once `answered` accepts the answer, so no
+/// request of the app can go before the opening's, as none can go before the
+/// identify. Kept apart from [`OutboundLinkSetup`], whose fields its users
+/// build by name.
+#[derive(Clone)]
+pub struct LinkOpening {
+    /// The opening request's path.
+    pub path: String,
+    /// Its data, asked for on each new link.
+    pub data: Arc<dyn Fn() -> Vec<u8> + Send + Sync>,
+    /// Told each outcome: the answer, or `None` when none came (the request
+    /// failed, or the link closed first). Returns whether the link may now be
+    /// used. When it may not, the link is closed: that attempt has failed,
+    /// and the next event opens a new one (DESIGN_PRINCIPLES §3).
+    pub answered: Arc<dyn Fn(Option<&[u8]>) -> bool + Send + Sync>,
+    /// How a push handler's answer goes back on such a link, in place of the
+    /// bare msgpack bool.
+    pub push_answer: fn(bool) -> Vec<u8>,
+}
+
+static LINK_OPENING: Lazy<Mutex<HashMap<Vec<u8>, LinkOpening>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// The open attempt an opening finishes on a new link: its flags, and the
+/// interface the link came up on, for the ACTIVE line.
+struct OpeningAttempt {
+    reconnect_armed: Arc<AtomicBool>,
+    attempt_in_flight: Arc<AtomicBool>,
+    via: String,
+}
+
+fn link_opening(dest_hash: &[u8]) -> Option<LinkOpening> {
+    LINK_OPENING.lock().ok().and_then(|m| m.get(dest_hash).cloned())
+}
+
+/// The held link of each destination whose opening is not yet decided: from
+/// the link's creation until its opening is accepted or the link goes. Until
+/// then the link is reported ESTABLISHING ([`AppLinks::status`]) and its
+/// handle is not handed out ([`AppLinks::get_handle`]), so no request can go
+/// before the opening's, though the link itself is up.
+static AWAITING_OPENING: Lazy<Mutex<HashMap<Vec<u8>, LinkHandle>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn awaiting_opening(dest_hash: &[u8], handle: &LinkHandle) -> bool {
+    AWAITING_OPENING
+        .lock()
+        .ok()
+        .and_then(|m| m.get(dest_hash).map(|awaiting| awaiting.same_link(handle)))
+        .unwrap_or(false)
+}
+
+/// `handle`'s opening is decided, or the link has gone.
+fn opening_settled(dest_hash: &[u8], handle: &LinkHandle) {
+    if let Ok(mut m) = AWAITING_OPENING.lock() {
+        if m.get(dest_hash).map_or(false, |awaiting| awaiting.same_link(handle)) {
+            m.remove(dest_hash);
+        }
+    }
+}
+
+fn register_outbound_handlers(destination: &mut Destination, setup: &OutboundLinkSetup, push_answer: fn(bool) -> Vec<u8>) {
     for (path, handler) in &setup.request_handlers {
         let handler = handler.clone();
         let callback: reticulum_rust::destination::RequestHandlerCallback =
             Arc::new(move |path: &str, data: &[u8], _request_id: &[u8], _remote, _link, _at| {
-                msgpack_bool(handler(path, data))
+                push_answer(handler(path, data))
             });
         let _ = destination.register_request_handler(
             path.clone(),
@@ -941,6 +1004,7 @@ impl AppLinks {
     /// LXMRouter then dropped its reference to the live link and, for the
     /// propagation node, failed a sync in progress.
     fn handle_tracked_outbound_closed(dest_hash: Vec<u8>, closing: LinkHandle) {
+        opening_settled(&dest_hash, &closing);
         if !Self::remove_tracked_outbound_if_same(&dest_hash, &closing) {
             log(
                 &format!(
@@ -1207,6 +1271,162 @@ impl AppLinks {
         if let Ok(mut m) = OUTBOUND_SETUP.lock() {
             m.insert(dest_hash.to_vec(), setup);
         }
+    }
+
+    /// Set, or with `None` remove, what each held outbound link to `dest_hash`
+    /// sends first, after its identify ([`LinkOpening`]: RFed's hello). Call
+    /// before [`Self::open_persistent`], with [`Self::set_outbound_link_setup`];
+    /// a link already open keeps what it was created with until it re-opens.
+    pub fn set_link_opening(dest_hash: &[u8], opening: Option<LinkOpening>) {
+        if let Ok(mut m) = LINK_OPENING.lock() {
+            match opening {
+                Some(opening) => m.insert(dest_hash.to_vec(), opening),
+                None => m.remove(dest_hash),
+            };
+        }
+    }
+
+    /// Say the opening again on the active link held to `dest_hash`: RFed's
+    /// hello, which renews all a device has registered at its node (RFed.md
+    /// §10). Its outcome goes to the opening's `answered`; one not accepted
+    /// closes the link. False when no opening is set or no active link is
+    /// held. Returns at once (DESIGN_PRINCIPLES §7).
+    pub fn repeat_opening(dest_hash: &[u8]) -> bool {
+        let Some(opening) = link_opening(dest_hash) else { return false };
+        let Some(link) = Self::get_handle(dest_hash).filter(|link| link.status() == STATE_ACTIVE) else {
+            return false;
+        };
+        let dest = dest_hash.to_vec();
+        std::thread::spawn(move || Self::send_opening(dest, link, opening, None));
+        true
+    }
+
+    /// Send `opening` on `link`, just established (with the open attempt it
+    /// finishes) or held (without). Runs on a thread of its own: the request's
+    /// send waits on the link's actor.
+    fn send_opening(dest: Vec<u8>, link: LinkHandle, opening: LinkOpening, attempt: Option<OpeningAttempt>) {
+        if let Some(ref attempt) = attempt {
+            // This link's close re-opens nothing until the opening is accepted:
+            // a refused or unanswered opening is an attempt that failed, and
+            // the next event opens the next link (DESIGN_PRINCIPLES §3).
+            attempt.reconnect_armed.store(false, Ordering::Release);
+        }
+        let attempt = Arc::new(Mutex::new(attempt));
+        let decided = Arc::new(AtomicBool::new(false));
+        let fast = Self::route_speed(&dest) == ROUTE_FAST;
+        let sent_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+
+        let on_answer: Arc<dyn Fn(reticulum_rust::link::RequestReceipt) + Send + Sync> = {
+            let (dest, link, opening, attempt, decided) =
+                (dest.clone(), link.clone(), opening.clone(), attempt.clone(), decided.clone());
+            Arc::new(move |receipt| {
+                if decided.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                if fast {
+                    // NEVER REMOVE EVER — see DESIGN_PRINCIPLES.md §1
+                    reticulum_rust::send_assertion::assert_send_completed_in_time(
+                        &format!("app_links.opening {}", opening.path),
+                        sent_at,
+                    );
+                }
+                let accepted = (opening.answered)(receipt.response.as_deref());
+                let attempt = attempt.lock().unwrap_or_else(|p| p.into_inner()).take();
+                Self::opening_decided(&dest, &link, &opening.path, accepted, attempt);
+            })
+        };
+        let on_failed: Arc<dyn Fn(reticulum_rust::link::RequestReceipt) + Send + Sync> = {
+            let (dest, link, opening, attempt, decided) =
+                (dest.clone(), link.clone(), opening.clone(), attempt.clone(), decided.clone());
+            Arc::new(move |_receipt| {
+                if decided.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                (opening.answered)(None);
+                let attempt = attempt.lock().unwrap_or_else(|p| p.into_inner()).take();
+                Self::opening_decided(&dest, &link, &opening.path, false, attempt);
+            })
+        };
+        let data = (opening.data)();
+        if link.request(opening.path.clone(), data, Some(on_answer), Some(on_failed), None).is_err()
+            && !decided.swap(true, Ordering::SeqCst)
+        {
+            // The link is gone before the request could go: its close reports it.
+            (opening.answered)(None);
+            if let Some(attempt) = attempt.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                attempt.attempt_in_flight.store(false, Ordering::Release);
+            }
+            log(
+                &format!("[APP_LINK] {} not sent: the link to {} is gone", opening.path, hexrep(&dest, false)),
+                LOG_NOTICE,
+                false,
+                false,
+            );
+        }
+    }
+
+    /// The opening on `link` was accepted, or not (refused, unanswered, or the
+    /// link closed first).
+    fn opening_decided(dest: &[u8], link: &LinkHandle, path: &str, accepted: bool, attempt: Option<OpeningAttempt>) {
+        if !accepted {
+            if let Some(ref attempt) = attempt {
+                attempt.attempt_in_flight.store(false, Ordering::Release);
+            }
+            log(
+                &format!(
+                    "[APP_LINK] {} not accepted on the link to {}: link closed; the next event opens the next",
+                    path,
+                    hexrep(dest, false)
+                ),
+                LOG_NOTICE,
+                false,
+                false,
+            );
+            link.teardown();
+            return;
+        }
+        let Some(attempt) = attempt else {
+            log(
+                &format!("[APP_LINK] {} accepted again on the link held to {}", path, hexrep(dest, false)),
+                LOG_NOTICE,
+                false,
+                false,
+            );
+            return;
+        };
+        attempt.attempt_in_flight.store(false, Ordering::Release);
+        // Accepted: the link may be handed out from now. (One not accepted
+        // stays held back until its close, which the teardown above brings.)
+        opening_settled(dest, link);
+        let still_tracked = REGISTRY
+            .lock()
+            .map(|reg| reg.links.get(dest).map_or(false, |tracked| tracked.same_link(link)))
+            .unwrap_or(false);
+        if !still_tracked {
+            log(
+                &format!("[APP_LINK] {} accepted on a link no longer held for {}: not reported", path, hexrep(dest, false)),
+                LOG_NOTICE,
+                false,
+                false,
+            );
+            return;
+        }
+        attempt.reconnect_armed.store(true, Ordering::Release);
+        log(
+            &format!(
+                "[APP_LINK] persistent outbound ACTIVE via {} for {} ({} accepted)",
+                attempt.via,
+                hexrep(dest, false),
+                path
+            ),
+            LOG_NOTICE,
+            false,
+            false,
+        );
+        Self::emit_status(dest, APP_LINK_ACTIVE, Some(link.clone()));
     }
 
     /// Open an app link in `mode`.
@@ -1552,9 +1772,10 @@ impl AppLinks {
         if prop_fallback_disconnected {
             return APP_LINK_DISCONNECTED;
         }
-        // Held link (propagation node, or recent tier-3 cached link).
+        // Held link (propagation node, or recent tier-3 cached link). One
+        // whose opening (RFed's hello) is not yet accepted is still coming up.
         if let Some(handle) = link {
-            if handle.status() == STATE_ACTIVE {
+            if handle.status() == STATE_ACTIVE && !awaiting_opening(dest_hash, &handle) {
                 return APP_LINK_ACTIVE;
             }
             return APP_LINK_ESTABLISHING;
@@ -1593,6 +1814,8 @@ impl AppLinks {
             .lock()
             .ok()
             .and_then(|r| r.links.get(dest_hash).cloned())
+            // Not one whose opening is undecided: nothing may go before it.
+            .filter(|handle| !awaiting_opening(dest_hash, handle))
     }
 
     /// Register a peer-initiated (inbound) link for `dest_hash`.
@@ -2047,6 +2270,7 @@ impl AppLinks {
                 };
 
                 let setup = outbound_setup(&dest_owned);
+                let push_answer = link_opening(&dest_owned).map_or(msgpack_bool as fn(bool) -> Vec<u8>, |o| o.push_answer);
                 let destination = match Destination::new_outbound(
                     Some(identity),
                     DestinationType::Single,
@@ -2054,7 +2278,7 @@ impl AppLinks {
                     aspects,
                 ) {
                     Ok(mut destination) => {
-                        register_outbound_handlers(&mut destination, &setup);
+                        register_outbound_handlers(&mut destination, &setup, push_answer);
                         destination
                     }
                     Err(e) => {
@@ -2098,6 +2322,13 @@ impl AppLinks {
                 };
 
                 let handle = LinkHandle::spawn(link);
+                // A link with an opening awaits it from now: marked before the
+                // registry holds it, so it is never handed out before it.
+                if link_opening(&dest_owned).is_some() {
+                    if let Ok(mut m) = AWAITING_OPENING.lock() {
+                        m.insert(dest_owned.clone(), handle.clone());
+                    }
+                }
                 if let Ok(mut reg) = REGISTRY.lock() {
                     reg.ready.remove(&dest_owned);
                     reg.links.insert(dest_owned.clone(), handle.clone());
@@ -2163,6 +2394,21 @@ impl AppLinks {
                         }
 
                         spec_cb.ever_established.store(true, Ordering::Relaxed);
+                        // A link with an opening (RFed's hello) is ACTIVE only
+                        // once its opening request has been accepted.
+                        if let Some(opening) = link_opening(&dest_cb) {
+                            AppLinks::send_opening(
+                                dest_cb.clone(),
+                                established_handle,
+                                opening,
+                                Some(OpeningAttempt {
+                                    reconnect_armed: spec_cb.reconnect_armed.clone(),
+                                    attempt_in_flight: spec_cb.attempt_in_flight.clone(),
+                                    via: iface_cb.clone(),
+                                }),
+                            );
+                            return;
+                        }
                         spec_cb.reconnect_armed.store(true, Ordering::Release);
                         spec_cb.attempt_in_flight.store(false, Ordering::Release);
                         log(
@@ -2182,6 +2428,7 @@ impl AppLinks {
                     let dest_cb = dest_owned.clone();
                     let spec_cb = spec_for_open.clone();
                     handle.set_link_closed_callback(Some(Arc::new(move |closing: LinkHandle| {
+                        opening_settled(&dest_cb, &closing);
                         let was_tracked = AppLinks::remove_tracked_outbound_if_same(&dest_cb, &closing);
                         spec_cb.attempt_in_flight.store(false, Ordering::Release);
                         if was_tracked {
@@ -4663,7 +4910,7 @@ mod tests {
             identify_as: None,
             request_handlers: vec![("/delivery".into(), holds.clone()), ("/lxmf/delivery".into(), holds)],
         };
-        register_outbound_handlers(&mut destination, &setup);
+        register_outbound_handlers(&mut destination, &setup, msgpack_bool);
 
         let handler = destination
             .request_handlers
