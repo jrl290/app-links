@@ -472,15 +472,38 @@ pub fn read_lxmf_delivery(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The device's answer to a push: `[true]` when it now holds the item, the
-/// proof of delivery; `[false, "failed"]` when it could not keep it. The
-/// standard names no reason for a device's refusal; `failed` is the one it
-/// gives for "could not store what it was given" (§3.3).
+/// proof of delivery; `[false, "failed"]` when it could not keep it (§3.4).
 pub fn push_answer(kept: bool) -> Vec<u8> {
     if kept {
         pack(&Value::Array(vec![Value::Boolean(true)]))
     } else {
-        pack(&Value::Array(vec![Value::Boolean(false), Value::from(reason::FAILED)]))
+        refusal(reason::FAILED)
     }
+}
+
+fn refusal(why: &str) -> Vec<u8> {
+    pack(&Value::Array(vec![Value::Boolean(false), Value::from(why)]))
+}
+
+/// Whether a push's data has the form the standard gives it (§3.3): the two
+/// pushes a node sends a device, and no other.
+pub fn push_is_readable(path: &str, data: &[u8]) -> bool {
+    match path {
+        path::CHANNEL_DELIVERY => read_channel_delivery(data).is_some(),
+        path::LXMF_DELIVERY => read_lxmf_delivery(data).is_some(),
+        _ => false,
+    }
+}
+
+/// How a held link of the standard answers a push (`LinkOpening::answer_push`):
+/// `[false, "invalid"]` when its data is not the standard's form, and the app
+/// is not handed it; otherwise `[true]` when the app kept it and
+/// `[false, "failed"]` when it could not (§3.4).
+pub fn answer_push(path: &str, data: &[u8], keep: &dyn Fn(&str, &[u8]) -> bool) -> Vec<u8> {
+    if !push_is_readable(path, data) {
+        return refusal(reason::INVALID);
+    }
+    push_answer(keep(path, data))
 }
 
 // ── §4.2 A post's hash, id and stamp ────────────────────────────────────────
@@ -636,7 +659,7 @@ impl AfterHello {
 /// answer. `answered` is told each outcome: the answer; a refusal (the link is
 /// then closed: that attempt has failed, §3.1); or `None` when no answer came
 /// (the request failed, or the link closed first). The link's pushes are
-/// answered as the standard has them ([`push_answer`]).
+/// answered as the standard has them ([`answer_push`]).
 pub fn hello_opening(
     hello_data: Arc<dyn Fn() -> Vec<u8> + Send + Sync>,
     answered: Arc<dyn Fn(Option<Result<HelloAnswer, NotAccepted>>) + Send + Sync>,
@@ -656,7 +679,7 @@ pub fn hello_opening(
                 false
             }
         }),
-        push_answer,
+        answer_push,
     }
 }
 
@@ -1017,6 +1040,41 @@ impl UploadOutcome {
             Some(Ok(())) => Self::Held,
             Some(Err(NotAccepted::Refused(reason))) => Self::Refused(reason),
             _ => Self::NotProved,
+        }
+    }
+}
+
+/// LXMF's own error codes (`LXMPeer.ERROR_*` in LXMF), which the router's
+/// propagation carrier takes a refusal with.
+pub const LXMF_ERROR_INVALID_DATA: u8 = 0xF4;
+pub const LXMF_ERROR_INVALID_STAMP: u8 = 0xF5;
+
+/// An upload's outcome in LXMF's own terms, as the router's propagation
+/// carrier takes it (LXMF-rust `CarriedUpload`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadInLxmfTerms {
+    /// The node holds the message.
+    Held,
+    /// The node refused it: one of LXMF's error codes.
+    Refused(u8),
+    /// Nothing proved the upload: the router's next attempt, at its own time.
+    NotProved,
+}
+
+impl UploadOutcome {
+    /// The outcome as LXMF's router takes it. `stamp_invalid` is LXMF's
+    /// invalid stamp; `invalid` and `too_large`, a message the node will never
+    /// take as it is, are LXMF's invalid data. Any other refusal (`failed`, the
+    /// node could not store it now) proves nothing, and the router tries the
+    /// message again as LXMF does after an upload that was not proved.
+    pub fn in_lxmf_terms(&self) -> UploadInLxmfTerms {
+        match self {
+            UploadOutcome::Held => UploadInLxmfTerms::Held,
+            UploadOutcome::Refused(why) if why == reason::STAMP_INVALID => UploadInLxmfTerms::Refused(LXMF_ERROR_INVALID_STAMP),
+            UploadOutcome::Refused(why) if why == reason::INVALID || why == reason::TOO_LARGE => {
+                UploadInLxmfTerms::Refused(LXMF_ERROR_INVALID_DATA)
+            }
+            UploadOutcome::Refused(_) | UploadOutcome::NotProved => UploadInLxmfTerms::NotProved,
         }
     }
 }
@@ -1401,7 +1459,19 @@ mod tests {
         assert!(!(opening.answered)(Some(refused.as_slice())));
         assert!(!(opening.answered)(Some(&[0xc3][..])), "today's bare true");
         assert!(!(opening.answered)(None));
-        assert_eq!((opening.push_answer)(true), vec![0x91, 0xc3]);
+        let keeps = |_: &str, _: &[u8]| true;
+        let fails = |_: &str, _: &[u8]| false;
+        let message = [9u8; 40];
+        assert_eq!((opening.answer_push)("/lxmf/delivery", &message, &keeps), vec![0x91, 0xc3]);
+        assert_eq!(value(&(opening.answer_push)("/lxmf/delivery", &message, &fails)), Value::Array(vec![Value::Boolean(false), Value::from("failed")]));
+        let unread = std::sync::atomic::AtomicBool::new(true);
+        let sees = |_: &str, _: &[u8]| { unread.store(false, std::sync::atomic::Ordering::SeqCst); true };
+        assert_eq!(
+            value(&(opening.answer_push)("/channel/delivery", b"not an array", &sees)),
+            Value::Array(vec![Value::Boolean(false), Value::from("invalid")]),
+            "a push not of the standard's form is refused as invalid"
+        );
+        assert!(unread.load(std::sync::atomic::Ordering::SeqCst), "and the app is not handed it");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 4);
         assert!(matches!(seen[0], Some(Ok(_))));
@@ -1537,6 +1607,17 @@ mod tests {
         // Today's answers prove nothing at a node of the standard.
         assert_eq!(UploadOutcome::read(Some(&[0xc3])), UploadOutcome::NotProved);
         assert_eq!(UploadOutcome::read(Some(&[0x91, 0xcc, 0xf5])), UploadOutcome::NotProved);
+    }
+
+    #[test]
+    fn an_uploads_outcome_in_lxmfs_terms() {
+        let refused = |why: &str| UploadOutcome::Refused(why.into()).in_lxmf_terms();
+        assert_eq!(UploadOutcome::Held.in_lxmf_terms(), UploadInLxmfTerms::Held);
+        assert_eq!(refused("stamp_invalid"), UploadInLxmfTerms::Refused(0xF5));
+        assert_eq!(refused("invalid"), UploadInLxmfTerms::Refused(0xF4));
+        assert_eq!(refused("too_large"), UploadInLxmfTerms::Refused(0xF4));
+        assert_eq!(refused("failed"), UploadInLxmfTerms::NotProved, "the node may take it later");
+        assert_eq!(UploadOutcome::NotProved.in_lxmf_terms(), UploadInLxmfTerms::NotProved);
     }
 
     #[test]

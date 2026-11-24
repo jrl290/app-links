@@ -777,9 +777,19 @@ pub struct LinkOpening {
     /// used. When it may not, the link is closed: that attempt has failed,
     /// and the next event opens a new one (DESIGN_PRINCIPLES §3).
     pub answered: Arc<dyn Fn(Option<&[u8]>) -> bool + Send + Sync>,
-    /// How a push handler's answer goes back on such a link, in place of the
-    /// bare msgpack bool.
-    pub push_answer: fn(bool) -> Vec<u8>,
+    /// How such a link answers a push, in place of the bare msgpack bool:
+    /// given the push's path and data and the app's handler, which says
+    /// whether the app kept it, the answer to send. A push whose data is not
+    /// the protocol's form can be refused as such without the app seeing it.
+    pub answer_push: PushAnswer,
+}
+
+/// [`LinkOpening::answer_push`].
+pub type PushAnswer = fn(&str, &[u8], &dyn Fn(&str, &[u8]) -> bool) -> Vec<u8>;
+
+/// Today's answer to a push: the app's handler, as a bare msgpack bool.
+fn bare_push_answer(path: &str, data: &[u8], keep: &dyn Fn(&str, &[u8]) -> bool) -> Vec<u8> {
+    msgpack_bool(keep(path, data))
 }
 
 static LINK_OPENING: Lazy<Mutex<HashMap<Vec<u8>, LinkOpening>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -820,12 +830,12 @@ fn opening_settled(dest_hash: &[u8], handle: &LinkHandle) {
     }
 }
 
-fn register_outbound_handlers(destination: &mut Destination, setup: &OutboundLinkSetup, push_answer: fn(bool) -> Vec<u8>) {
+fn register_outbound_handlers(destination: &mut Destination, setup: &OutboundLinkSetup, answer_push: PushAnswer) {
     for (path, handler) in &setup.request_handlers {
         let handler = handler.clone();
         let callback: reticulum_rust::destination::RequestHandlerCallback =
             Arc::new(move |path: &str, data: &[u8], _request_id: &[u8], _remote, _link, _at| {
-                push_answer(handler(path, data))
+                answer_push(path, data, &*handler)
             });
         let _ = destination.register_request_handler(
             path.clone(),
@@ -2270,7 +2280,7 @@ impl AppLinks {
                 };
 
                 let setup = outbound_setup(&dest_owned);
-                let push_answer = link_opening(&dest_owned).map_or(msgpack_bool as fn(bool) -> Vec<u8>, |o| o.push_answer);
+                let answer_push = link_opening(&dest_owned).map_or(bare_push_answer as PushAnswer, |o| o.answer_push);
                 let destination = match Destination::new_outbound(
                     Some(identity),
                     DestinationType::Single,
@@ -2278,7 +2288,7 @@ impl AppLinks {
                     aspects,
                 ) {
                     Ok(mut destination) => {
-                        register_outbound_handlers(&mut destination, &setup, push_answer);
+                        register_outbound_handlers(&mut destination, &setup, answer_push);
                         destination
                     }
                     Err(e) => {
@@ -4941,7 +4951,7 @@ mod tests {
             identify_as: None,
             request_handlers: vec![("/delivery".into(), holds.clone()), ("/lxmf/delivery".into(), holds)],
         };
-        register_outbound_handlers(&mut destination, &setup, msgpack_bool);
+        register_outbound_handlers(&mut destination, &setup, bare_push_answer);
 
         let handler = destination
             .request_handlers
