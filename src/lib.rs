@@ -4806,21 +4806,57 @@ impl AppLinks {
         let path = path.to_string();
         std::thread::Builder::new()
             .name("app_links_request_once".into())
-            .spawn(move || match Self::run_request_once(destination, &hash, path, data, identify_as) {
-                Some(answer) => on_answer(answer),
-                None => on_failed(),
+            .spawn(move || match Self::run_requests(destination, &hash, vec![(path, data)], identify_as) {
+                Some(mut answers) if answers.len() == 1 => on_answer(answers.remove(0)),
+                _ => on_failed(),
             })
             .map_err(|e| format!("request thread: {}", e))?;
         Ok(())
     }
 
-    fn run_request_once(
+    /// [`Self::request_once_identified`] with several requests, sent in
+    /// turn on the one link: each after the answer to the one before it.
+    /// `on_answers` gets every answer, in order; `on_failed` runs when the
+    /// link does not come up, closes first, or a request fails, and the
+    /// requests after it are not sent. RFed's hello and then a pull, from a
+    /// device that holds no link (RFed-spec-next RFed.md §3.1–§3.3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn requests_in_turn_identified(
+        identity: &Identity,
+        app_name: &str,
+        aspects: &[String],
+        requests: Vec<(String, Vec<u8>)>,
+        identify_as: Option<Identity>,
+        on_answers: Arc<dyn Fn(Vec<Vec<u8>>) + Send + Sync>,
+        on_failed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let destination = Destination::new_outbound(
+            Some(identity.clone()),
+            DestinationType::Single,
+            app_name.to_string(),
+            aspects.to_vec(),
+        )?;
+        let hash = destination.hash.clone();
+        if !Transport::has_path(&hash) {
+            return Err(format!("no path to {}", hexrep(&hash, false)));
+        }
+        let wanted = requests.len();
+        std::thread::Builder::new()
+            .name("app_links_requests_in_turn".into())
+            .spawn(move || match Self::run_requests(destination, &hash, requests, identify_as) {
+                Some(answers) if answers.len() == wanted => on_answers(answers),
+                _ => on_failed(),
+            })
+            .map_err(|e| format!("request thread: {}", e))?;
+        Ok(())
+    }
+
+    fn run_requests(
         destination: Destination,
         hash: &[u8],
-        path: String,
-        data: Vec<u8>,
+        requests: Vec<(String, Vec<u8>)>,
         identify_as: Option<Identity>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Vec<Vec<u8>>> {
         let slow_route = Self::route_speed(hash) != ROUTE_FAST;
         let turn = if slow_route {
             SLOW_ROUTE_TURNS.lock().ok().map(|mut turns| {
@@ -4910,19 +4946,29 @@ impl AppLinks {
                 return None;
             }
         }
-        if up.request(path, data, Some(answered), Some(failed), None).is_err() {
-            up.teardown();
-            return None;
-        }
-        let outcome = loop {
-            match rx.recv() {
-                Ok(OnceEvent::Answer(answer)) => break Some(answer),
-                Ok(OnceEvent::Up(_)) => continue,
-                Ok(OnceEvent::Failed) | Ok(OnceEvent::Closed) | Err(_) => break None,
+        let mut answers = Vec::with_capacity(requests.len());
+        for (path, data) in requests {
+            if up.request(path, data, Some(answered.clone()), Some(failed.clone()), None).is_err() {
+                up.teardown();
+                return None;
             }
-        };
+            let outcome = loop {
+                match rx.recv() {
+                    Ok(OnceEvent::Answer(answer)) => break Some(answer),
+                    Ok(OnceEvent::Up(_)) => continue,
+                    Ok(OnceEvent::Failed) | Ok(OnceEvent::Closed) | Err(_) => break None,
+                }
+            };
+            match outcome {
+                Some(answer) => answers.push(answer),
+                None => {
+                    up.teardown();
+                    return None;
+                }
+            }
+        }
         up.teardown();
-        outcome
+        Some(answers)
     }
 }
 

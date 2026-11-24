@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use reticulum_rust::identity::Identity;
+use reticulum_rust::transport::{AnnounceHandler, Transport};
 use serde_json::{json, Value as Json};
 
 use crate::rfed::{self, Address, AfterHello, HelloAnswer, NotAccepted, Page, Registrations, Wake};
@@ -255,6 +256,71 @@ pub fn set_hello(node_link: &[u8], active: bool, since: Option<u64>, answered: A
     );
 }
 
+// ── §8 LXMF's terms at a node, as they are heard ────────────────────────────
+
+/// Call `heard` with the identity hash (hex) of each node whose
+/// `lxmf.propagation` announce arrives carrying LXMF's terms, a path response
+/// included. A device stamps an upload on the link at those terms (§8), so
+/// this is the event it waits for before it hands its router the carrier.
+/// One for the process: a second call replaces what is called.
+pub fn on_propagation_heard(heard: Arc<dyn Fn(String) + Send + Sync>) {
+    static HEARD: std::sync::OnceLock<std::sync::Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>> = std::sync::OnceLock::new();
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    let slot = HEARD.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut held) = slot.lock() {
+        *held = Some(heard);
+    }
+    INSTALLED.call_once(|| {
+        Transport::register_announce_handler(AnnounceHandler {
+            aspect_filter: Some("lxmf.propagation".to_owned()),
+            receive_path_responses: true,
+            callback: Arc::new(|_address: &[u8], identity: &Identity, app_data: &[u8], _hash: Option<Vec<u8>>, _path_response: bool| {
+                if rfed::PropagationTerms::read(app_data).is_none() {
+                    return;
+                }
+                let Some(node) = identity.hash.as_deref().map(hex) else { return };
+                let call = HEARD.get().and_then(|slot| slot.lock().ok().and_then(|held| held.clone()));
+                if let Some(call) = call {
+                    call(node);
+                }
+            }),
+        });
+    });
+}
+
+// ── §3.1 A hello on a link of its own ───────────────────────────────────────
+
+/// The hello (`active`), then each of `requests` (JSON objects as [`request`]
+/// takes them), in turn on one link to `node_link` identified as `device`:
+/// how a device that holds no link fetches what a wake named (the
+/// notification extension). `done` gets `{"ok": true, "answers": [...]}`, the
+/// hello's answer first, each as [`read`] gives it, or `{"ok": false,
+/// "reason"}` when the link failed or a request went unanswered.
+pub fn hello_then(node_link: &[u8], device: &Identity, requests: &str, done: Arc<dyn Fn(String) + Send + Sync>) -> Result<(), String> {
+    let node = Identity::recall(node_link).ok_or("the node's key is not known: no announce of its link heard")?;
+    let asked: Vec<Json> = serde_json::from_str(requests).map_err(|e| format!("requests: {e}"))?;
+    let mut sent = vec![(rfed::path::HELLO.to_owned(), rfed::hello(true, None))];
+    let mut paths = vec![rfed::path::HELLO.to_owned()];
+    for object in &asked {
+        let (path, data) = request(&object.to_string())?;
+        paths.push(path.clone());
+        sent.push((path, data));
+    }
+    let failed = done.clone();
+    crate::AppLinks::requests_in_turn_identified(
+        &node,
+        rfed::APP_NAME,
+        &[rfed::LINK_ASPECT.to_owned()],
+        sent,
+        Some(device.clone()),
+        Arc::new(move |answers: Vec<Vec<u8>>| {
+            let read: Vec<Json> = paths.iter().zip(answers.iter()).map(|(path, answer)| read(path, answer)).collect();
+            done(json!({"ok": true, "answers": read}).to_string())
+        }),
+        Arc::new(move || failed(json!({"ok": false, "reason": "the link or a request failed"}).to_string())),
+    )
+}
+
 // ── §4.2 A post's stamp ─────────────────────────────────────────────────────
 
 /// The stamp of a post at `cost`: `Ok(None)` when the cost is 0. The search
@@ -325,19 +391,54 @@ pub fn bridge_token(
 /// Reticulum's proof asked for. `proved` is told whether the bridge proved
 /// it; the new form waits for a proof, and an unproved removal is sent again
 /// at the app's next start (§11, James 2026-11-24).
+///
+/// With no path to the old removal address yet, the path is asked for and the
+/// packet goes when it arrives, within Reticulum's own path request time;
+/// a path that does not come is told as not proved.
 pub fn old_token_removal(bridge: &[u8], apple: bool, device: &[u8], proved: Arc<dyn Fn(bool) + Send + Sync>) -> Result<(), String> {
     let device: Address = device.try_into().map_err(|_| "a Device Address is 16 bytes".to_owned())?;
     let bridge_identity = Identity::recall(bridge).ok_or_else(|| "the bridge's key is not known".to_owned())?;
     let (app, aspect) = if apple { rfed::OLD_APPLE_REMOVAL } else { rfed::OLD_GOOGLE_REMOVAL };
-    let failed = proved.clone();
-    crate::AppLinks::send_packet_to(
-        &bridge_identity,
-        app,
-        &[aspect.to_owned()],
-        &rfed::old_token_removal(&device),
-        Arc::new(move || proved(true)),
-        Arc::new(move || failed(false)),
-    )
+    let removal = reticulum_rust::destination::Destination::new_outbound(
+        Some(bridge_identity.clone()),
+        reticulum_rust::destination::DestinationType::Single,
+        app.to_owned(),
+        vec![aspect.to_owned()],
+    )?
+    .hash;
+    let data = rfed::old_token_removal(&device);
+    let send = move || {
+        let failed = proved.clone();
+        let done = proved.clone();
+        crate::AppLinks::send_packet_to(
+            &bridge_identity,
+            app,
+            &[aspect.to_owned()],
+            &data,
+            Arc::new(move || done(true)),
+            Arc::new(move || failed(false)),
+        )
+        .map_err(|e| (e, proved.clone()))
+    };
+    if Transport::has_path(&removal) {
+        return send().map_err(|(e, _)| e);
+    }
+    Transport::request_path(&removal, None, None, None, None);
+    std::thread::Builder::new()
+        .name("rfed_old_token_removal".into())
+        .spawn(move || {
+            let budget = std::time::Duration::from_secs_f64(reticulum_rust::transport::PATH_REQUEST_TIMEOUT);
+            if !Transport::wait_for_path(&removal, budget) {
+                crate::log(&format!("[RFED] no path to the old removal address {} came", hex(&removal)), reticulum_rust::LOG_NOTICE, false, false);
+                return;
+            }
+            if let Err((e, told)) = send() {
+                crate::log(&format!("[RFED] the old removal did not go: {e}"), reticulum_rust::LOG_NOTICE, false, false);
+                told(false);
+            }
+        })
+        .map_err(|e| format!("removal thread: {e}"))?;
+    Ok(())
 }
 
 // ── §5 Distros ──────────────────────────────────────────────────────────────
