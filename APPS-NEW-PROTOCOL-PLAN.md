@@ -420,6 +420,113 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Stage 5, Android, 2026-11-24 evening** (Android 18caf3b, a0bf814, 69e05e9, ab56300;
+app-links 4b21a25; iOS 6123651, 47251f1, d249998). Checked on the M5's
+emulator; the Pixel 5 not yet (below).
+
+- Android 18caf3b: the same move as iOS, in Kotlin: RfedLink with the hello,
+  the two pushes and the switch from an old-version node (a toast, then the
+  service starts again on the default); RfedHello (new) in James's order;
+  channels, Distro, Distro Sync, the alias and its wake address, the bridge
+  token on `rfed.push`, the FCM wake opened with the alias (WakeWorker), the
+  carrier set on the event of LXMF's announce; RfedProtocol (new) over
+  retichat-jni's `nativeRfed*`. The stream opens, the start's per-channel
+  requests and re-registrations are gone.
+- app-links 4b21a25: an old removal whose path does not come is told as not
+  proved, so the app's one re-send at the next start follows (answer 4).
+- iOS 6123651 and Android: the old removal goes at two starts at most, once
+  in each, and never at any other time (answer 4, "Yes, at next start").
+- Both apps, on a low data rate connection (§6.5): the first link of a start
+  to the home node is judged by the round trip Reticulum measured as it came
+  up (over 1 s slow), and a slow one hosts the wake address as a mesh radio
+  does. This was in the plan (§6 above) and missing from stage 4.
+- Checks on the M5's emulator (Android 16, radios off, the app reaching the
+  hub on 127.0.0.1 by `adb reverse`), the stage-4 rig with the FCM bridge as
+  well (`rig.sh` starts it when its folder is there):
+  - pointed at today's node: told it once, found it of version 2, switched to
+    the default node with the toast on screen, started again there;
+  - the hello accepted, the carrier set at 8; the old FCM removal proved, the
+    token registered in the new form, the relay through the bridge;
+  - chats both ways (pushed live, direct, propagated and fetched by stock
+    LXMF); a wake through the FCM bridge into the file, opened with the alias
+    by the worker (the debug receiver hands it the push's `wake`), and the
+    message fetched;
+  - a channel joined, posted, pushed to the scripted device, its echo taken;
+  - a Distro imported, registered, announced, pulled; a channel join as
+    Distro Sync, proved and pushed;
+  - beside today's node and today's iOS app: posts both ways, a chat from
+    today's app through both nodes' LXMF and an FCM wake, Distro messages both
+    ways.
+- The stage-4 leftovers, on both apps:
+  - a removal not proved: a stand-in holding the test bridge's identity
+    (`tests/stage4/no_proof_bridge.py`) received each removal and proved
+    none. Each app sent it at its first start and once more at the second,
+    and at the third sent nothing and registered no token; the stand-in
+    received exactly two from each, none after the second start, none when
+    it announced again;
+  - the switch notice on screen in the simulator and in the emulator (two
+    screenshots in the session notes);
+  - a slow route: a proxy on 127.0.0.1 holding each chunk 0.7 s each way
+    (`tests/stage4/slow_route.py`) gave each app a round trip of 1.41 s to
+    the node. Each judged its connection low data rate at its first link,
+    hosted its wake address, registered its relay with no bridge, and closed
+    its link when idle. For a propagated message from the stock LXMF client
+    the node woke each app straight at its wake address (proved at the first
+    try, the proof after 1.41 s); the app opened its link, said hello (LXMF
+    listed), fetched the message and closed the link again;
+  - the bridges back after the stand-ins: the first start's removal went
+    unproved (the hub's ingress control was still holding the restarted
+    bridge's announces, so the removal had no path past the hub), and the
+    one re-send at the next start was proved and the token registered in
+    the new form, on both apps;
+  - the tests: Android's unit tests on the new forms (19 files; 913 pass,
+    one of them new, below); iOS's source tests on the new forms (17 files;
+    70 of 70 pass). The three FFI tests link a Mac Catalyst build of
+    retichat-ffi made offline into a scratch folder, since Frameworks/ is
+    not in git; their missing MeshWake.swift dated from before the move, as
+    did a check in DistroChannelsFFITests that failed one run in 256 (now
+    fixed). Two sub-agents moved them; I read their reports and diffs and
+    ran both sets again myself.
+- Found by the moved tests and fixed (Android 69e05e9): a hello's run that
+  threw left its node marked as running, so every later hello there was
+  parked and each wake's collection waited until WakeWorker gave up. The
+  error is now said and the node freed; a test pins it. iOS's run cannot
+  throw.
+- For stage 8, left with no caller by the move:
+  - Android: DistroFirst.kt; HeldLinkRegistrations.kt;
+    `PropagationStream.openAccepted`; DistroCodec's `isAffirmative`,
+    `decodePullResponse`, `notAYes`, `describeAnswer`; in RfedChannelClient
+    `publishRefusal`, `liveStreamFilterIds`, `channelStreamBind`,
+    `channelsOnNode`, `channelsForWakePull`, `ALREADY_RESUBSCRIBED`,
+    `pullDeferredForNode`, `pullPushChannels`; RetichatBridge's
+    `notifyRelayStart/Stop` and `MeshWakeCallback`, `rfedDelivery*`;
+    `WakeWorker.runPropagationOnce`; ConnectionStateManager's
+    `rfedRouteIsSlow`, `rfedReachableNow`, `waitForRfedReachable`, and its
+    reconnects still set for `fcm.register` and `apns.*`.
+  - iOS: RfedChannelClient's `decodePullResponse`, `msgpackSigned`,
+    `pullPushChannels`; NSEDistroPull's `linkRequest` and
+    `NSEDistroPullDecoder`; RetichatBridge's `meshWakeStart/Stop` and
+    trampoline, with `retichat_notify_relay_*` in retichat-ffi and its
+    header; `DistroFirst.thenResubscribe`; `RfedDistroClient.pullForStart`;
+    DistroCodec's `notAYes`, `describeAnswer`, `pullErrorCode`;
+    HeldLinkRegistrations and `RfedLinkHeldOps`; ConnectionStateManager's
+    `rfedRouteIsSlow`, `rfedReachableNow`, `waitForRfedReachable`. Stale
+    comments: RfedChannelClient.swift 2049, 1332, 1733; ChatRepository.swift
+    685; RetichatApp.swift 230, 401, 434.
+  - Tests that still exercise some of these say so in their headers.
+- Left as they were, on both apps: the screens' 2-3 s refresh of the node's
+  status pill (it reads whether a path to the node is known, not the link),
+  the 5-minute LXMF poll in the foreground, and the 0.5 s path poll at
+  start.
+- Found, not from the move: Android's cached-app freezer. When the frozen
+  process thaws (a broadcast, the activity coming forward), the blocked TCP
+  read returns EINTR and Reticulum-rust's TCP read loop takes the interface
+  offline; it reconnects about 5 s later. Today's app has the same code.
+- Not checked: the Pixel 5 (it has 0.1.17, whose store is version 18; this branch's
+  store is version 19, from 0.1.18, and `phone.sh` is run only when the
+  two match); the notification extension (no
+  real device); a real FCM or APNs push (the bridges write to a file).
+
 **Stage 4, iOS, 2026-11-24 evening** (LXMF-rust a2bbad3; app-links 6c24d55;
 iOS 96fdd69, 6f0ebd3, bb13fc0). Checked on the M5; the source tests under
 Retichat-ios/tests are not moved yet.
