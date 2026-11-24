@@ -11,8 +11,12 @@
 set -u
 cd "$(dirname "$0")/../.."
 [ $# -ge 2 ] || { echo "usage: $0 <RFed-python folder> <python> [today's rfed]"; exit 2; }
-cargo build --offline --quiet --example rfed_device || exit 1
+mkdir -p target
+cargo build --offline --example rfed_device > target/rfed_device_build.log 2>&1 \
+  || { tail -30 target/rfed_device_build.log; exit 1; }
 RUN="${RFED_RUN:-$PWD/target/rfed_device_runs/$(date +%Y%m%d-%H%M%S)}"
 PY="$2"
+OLD=()
+[ $# -ge 3 ] && OLD=(--old-node "$3")
 exec "$PY" tests/rfed_device/checks.py --device target/debug/examples/rfed_device \
-  --rfed-python "$1" --python "$PY" --rnsd "$(dirname "$PY")/rnsd" --run "$RUN" ${3:+--old-node "$3"}
+  --rfed-python "$1" --python "$PY" --rnsd "$(dirname "$PY")/rnsd" --run "$RUN" "${OLD[@]}"
