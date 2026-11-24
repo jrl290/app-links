@@ -462,9 +462,13 @@ pub fn read_channel_delivery(data: &[u8]) -> Option<(Address, Vec<u8>)> {
 }
 
 /// A `/lxmf/delivery` push: one LXMF message, for the Device Address or for a
-/// Distro the device is registered under.
+/// Distro the device is registered under. The node sends it as a msgpack
+/// `bin`, and Reticulum-rust hands a request handler a `bin` as its bytes
+/// themselves (any other value as its msgpack encoding: `link.rs`
+/// `handle_request_packet`), so `data` is the message as it is. `None` when
+/// it is too short to start with an address.
 pub fn read_lxmf_delivery(data: &[u8]) -> Option<Vec<u8>> {
-    as_bin(&unpack(data)?).map(<[u8]>::to_vec)
+    (data.len() > 16).then(|| data.to_vec())
 }
 
 /// The device's answer to a push: `[true]` when it now holds the item, the
@@ -1195,8 +1199,10 @@ mod tests {
         let push = pack(&Value::Array(vec![bin(&a(7)), bin(b"post")]));
         assert_eq!(read_channel_delivery(&push), Some((a(7), b"post".to_vec())));
         assert_eq!(read_channel_delivery(&pack(&bin(b"post"))), None, "today's push is one byte string");
-        assert_eq!(read_lxmf_delivery(&pack(&bin(b"lxm"))), Some(b"lxm".to_vec()));
-        assert_eq!(read_lxmf_delivery(b"lxm"), None);
+        // Reticulum-rust hands the handler the bin's own bytes.
+        let message = [9u8; 40];
+        assert_eq!(read_lxmf_delivery(&message), Some(message.to_vec()));
+        assert_eq!(read_lxmf_delivery(&[9u8; 16]), None, "no more than an address");
         assert_eq!(push_answer(true), vec![0x91, 0xc3]);
         assert_eq!(
             value(&push_answer(false)),

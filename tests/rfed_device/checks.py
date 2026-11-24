@@ -331,6 +331,13 @@ def main():
         children.append(hub)
         if not c.check("-", "the hub (stock rnsd, transport on) listens on 127.0.0.1", port_open(a.port)):
             return 1
+        # The bridge starts first, as a bridge that has run a while: Reticulum
+        # holds back the burst of announces a new connection brings (1.5.2's
+        # ingress control), and by stage 2 the hub knows the bridge's path.
+        bridge, bridge_folder = None, None
+        if a.bridge:
+            bridge_proc, bridge_folder = start_bridge(a.bridge, a.python, a.run, a.port)
+            children.append(Plain(bridge_proc))
 
         node_dir = os.path.join(a.run, "node")
         os.makedirs(node_dir)
@@ -509,7 +516,7 @@ def main():
         c.check("5.1", "A unregisters from the Distro: [true]", r and r.get("ok"), r)
 
         # ── §6.2 a relay ─────────────────────────────────────────────────────
-        alias = A.ask("NREG", "alias")
+        alias = A.ask("NREG", "relay")
         r = A.wait(lambda e: e.get("event") == "answer", A.events.index(alias) if alias else 0)
         c.check("6.2", "A registers a relay with no bridge under an alias: [true]", r and r.get("ok"), r)
         h = A.ask("HELLO", "hello")
@@ -576,10 +583,7 @@ def main():
         c.check("6.3", "woken by its node, B links, says hello and pulls the post", page, B.events[-4:])
 
         # ── §6.4 the bridge ─────────────────────────────────────────────────
-        bridge = None
         if a.bridge:
-            bridge_proc, bridge_folder = start_bridge(a.bridge, a.python, a.run, a.port)
-            children.append(Plain(bridge_proc))
             line = wait_bridge_line(a.run, lambda l: "rfed.push" in l and "hash:" in l)
             running = wait_bridge_line(a.run, lambda l: "Bridge running" in l)
             if c.check("6.4", "the Apple bridge of push-new-form runs, writing its pushes to a file", line and running, bridge_lines(a.run)[-5:]):
