@@ -237,7 +237,8 @@ A device that keeps one link open for weeks says hello on it again before 30
 days are over.
 
 - Shared Rust: a hello on each new link, and on request on a held link.
-- Phones: a hello on the held link once a day.
+- Phones: no timer. When the held link's last hello is a day old or more,
+  the app's next request on it goes after a new hello.
 
 ### §11 The move itself
 
