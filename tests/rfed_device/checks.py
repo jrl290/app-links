@@ -700,10 +700,15 @@ def main():
         pb = B.wait(lambda e: e.get("event") == "push" and e.get("opened") == "for the distro", sb)
         c.check("5.3", "the node takes it for the Distro and pushes it to both its devices, each opening it with the Distro's key",
                 pa and pb and pa.get("transient_id") == up.get("transient_id"), (pa, pb))
+        # Test pacing: B's [true] to that push must reach the node before B
+        # closes its link, or the node counts the push not delivered and wakes
+        # B for it too (3.4; seen in run stage2-133029).
+        time.sleep(1.0)
         close_link(B)
         since = B.mark()
         up = A.ask(f"LXMSEND {key['public_key']} while B sleeps", "upload")
-        wake = B.wait(lambda e: e.get("event") == "wake" and e.get("via") == "packet", since)
+        wake = B.wait(lambda e: e.get("event") == "wake" and e.get("via") == "packet"
+                      and up is not None and e.get("message") == up.get("transient_id"), since)
         c.check("6.1", "with B holding no link, a message for its Distro wakes it: [its node, the transient id, no channel]",
                 up and wake and wake.get("node") == node_link and wake.get("message") == up.get("transient_id")
                 and wake.get("channel") is None, (up, wake))
