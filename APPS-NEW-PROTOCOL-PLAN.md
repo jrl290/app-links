@@ -400,7 +400,9 @@ More are added here as the stages find them.
 **Stage 1, built and checked 2026-11-24** (app-links b59a55b, 15680d2).
 
 - `src/rfed.rs`: the forms above; 15 unit tests. The whole crate's 106 tests
-  pass.
+  pass; against it LXMF-rust's 189 pass, and retichat-ffi and retichat-jni
+  compile (their lock files take the two new dependencies: iOS 44f5e52,
+  Android 45494bc).
 - The held link's opening (`LinkOpening`, `AppLinks::set_link_opening`,
   `AppLinks::repeat_opening`). Found while building: `AppLinks::status`
   reported a held link ACTIVE from the link's own state, so an app waiting
