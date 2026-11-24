@@ -366,8 +366,8 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
 
 ## 6. James's answers
 
-James answered all five on 2026-11-24 (in the Retichat Master Session); the
-quoted words are the options he chose.
+James answered all five on 2026-11-24 (in the Retichat Master Session), and
+two more the same day; the quoted words are the options he chose.
 
 1. **The default node: "Yes, default to a new node beside today's".** The
    moved apps default to a new-version node run beside today's node on the
@@ -386,11 +386,21 @@ quoted words are the options he chose.
    addresses (`apns.unregister`, `fcm.unregister`) will prove what they take
    (the standard's line and the bridges' change are the standard session's).
    The app sends the removal, and a missing proof is logged and acted on as an
-   event. What the app does on a missing proof is still to decide: a second
-   send would be a retry, which is James's call. Stage 4 on.
+   event. On a missing proof James answered "Yes, at next start": the removal
+   goes again at the app's next start, never on a timer, and the new form
+   waits for its proof. Built in stage 4.
 5. **The old node's records: "Tell it once".** On the first start after the
    update, the moved app tells its old node once to forget it, with today's
    request kept for just that. Stage 4 on.
+6. **The stamp of a phone's LXMF upload.** "You can put the stock LXMF
+   default to the LXMF default. I want to keep our RFed node at 8. Retichat
+   makes heavy use of RFed. I want to provide a good experience while I'm
+   trying to increase adoption". Read as: LXMF's cost stays 16 for any LXMF
+   app, and a device of the standard stamps an upload on the link at the
+   announced cost less the announced flexibility, 8 (the standard, b8535b5,
+   item 24; RFed-python f401bd6 sets the flexibility). Built: the hook takes
+   the cost from the carrier (LXMF-rust a2bbad3), and the app hands its router
+   the carrier at that cost once LXMF's announce at the node is heard.
 
 ## 7. Points the standard left open, settled
 
@@ -405,11 +415,75 @@ The three points raised from stage 1 are settled in the standard at
    (§3.2). Built: `AfterHello` goes by the device's own record.
 3. The bridges' old removal address proves each removal, and the app
    registers in the new form only once its removal is proved (§11, item 20).
-   The standard also has an unproved removal sent again with the next event.
-   By James's rule that is a retry, and it is with him: stage 4 builds the
-   log line and the gate, and not the second send until he answers.
+   The standard has an unproved removal sent again at the next start (item
+   23), James's answer to the question of the second send. Built in stage 4.
 
 ## 8. Where it stands
+
+**Stage 4, iOS, 2026-11-24 evening** (LXMF-rust a2bbad3; app-links 6c24d55;
+iOS 96fdd69, 6f0ebd3, bb13fc0). Checked on the M5; the source tests under
+Retichat-ios/tests are not moved yet.
+
+- The router's stamp cost: the carrier gives it (LXMF-rust a2bbad3, its own
+  commit with two tests; 186 pass). With no carrier the router does what it
+  did. Nothing of RFed in it.
+- app-links 6c24d55: `rfed_app::on_propagation_heard` (each lxmf.propagation
+  announce heard with LXMF's terms, the event the app sets the carrier on);
+  `AppLinks::requests_in_turn_identified` and `rfed_app::hello_then` (the hello
+  then requests on one link, for the notification extension); the old token
+  removal asks for its path when none is known and sends when it arrives. 121
+  tests pass.
+- iOS 6f0ebd3: RfedLink with the hello, the two pushes and the switch from an
+  old-version node; RfedHello (new), which brings the node and the device in
+  step after each hello, the Distro first, and replaces the start's
+  per-channel requests and the stream opens; channels, Distro, Distro Sync,
+  wakes, the bridge token, the extension on the new forms; the default node in
+  one constant (the test node until the NAS node exists); `appLinkSend` waits
+  for ACTIVE on the link's status events instead of the 100 ms poll. It builds
+  for the simulator, app and extension.
+- Checks on the M5, in a simulator, against the new node (RFed-python), with
+  `tests/stage4/rig.sh` (one stock transport hub on 127.0.0.1 joining the new
+  node, today's node, the push bridge writing pushes to a file), a stock LXMF
+  client (`tests/stage4/lxmf_peer.py`) and the scripted device of stages 1 and
+  2:
+  - pointed at today's node, the app found it of version 2 when its hello
+    went unanswered, switched to the default node, said so, and started again
+    there (answer 2); it had told today's node once to forget its wakes,
+    answered true (answer 5);
+  - the hello at the new node accepted, and its answer brought in step: the
+    relay registered, channels and the Distro found as they should be, the
+    Distro queue and LXMF fetched when listed;
+  - the carrier set at 8 on the event of LXMF's announce; the app's propagated
+    message held by the node, and fetched from it by the stock LXMF client;
+  - the token removed in the old form, proved by the bridge, then registered
+    in the new form and the relay through the bridge registered (answer 4);
+  - chats both ways (pushed live, direct, propagated through the node);
+  - a wake through the bridge into the file while the app slept, and at the
+    app's start the hello listed the message and the app fetched it;
+  - a channel: subscribed, the app's post pushed to the scripted device, its
+    echo taken once;
+  - a Distro shared with the scripted device: imported, registered,
+    announced, pulled; the app's channel join went as Distro Sync, proved, and
+    was pushed to the scripted device; the device's Distro Sync pushed to the
+    app (refused `failed`: the device's text is no LXMF message);
+  - beside today's node and today's app (iOS 1.36 (37) in a second
+    simulator): posts crossed both ways; a chat from today's app to the moved
+    app while it slept went through both nodes' LXMF (stamp 8 taken) and woke
+    the moved app through the bridge; the moved app's Distro Sync reached
+    today's app, which joined the channel as "joined on another device".
+- Found and fixed on the way: the old removal never went when only the
+  bridge's rfed.push was known (the removal address's path is asked for now);
+  the token waited for "next start" when the bridge was not heard yet (it
+  waits for the bridge's path and key now, an event); a relay registered twice
+  at one start (once now).
+- Not checked: the notification extension (a push handed to the simulator by
+  `simctl push` does not run it here); the notice of the switch on screen
+  (only its log line); a removal not proved and sent at the next start; the
+  slow-route paths and the own wake address with a mesh radio (no radio in a
+  simulator); the source tests under tests/, which still pin the old forms.
+- Before a release: the default node constant (`555b6730...`, the private
+  network's node) becomes the NAS node's; the release PushBridgeConfig.plist
+  needs `PushBridgeAddress`, the bridge's rfed.push.
 
 **Stage 1, built and checked 2026-11-24** (app-links b59a55b, 15680d2).
 
