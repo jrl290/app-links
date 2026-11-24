@@ -301,8 +301,13 @@ against the new node (`RFed-python`) on a private network on 127.0.0.1.
    Distro message and a Distro Sync message between two devices, an LXMF
    message uploaded on the link, pushed live, and collected with the get.
 3. **The phones' bindings.** One set of calls in retichat-ffi and
-   retichat-jni over stages 1 and 2. Checks: unit tests; compile-only builds
-   for an iOS device and for Android.
+   retichat-jni over stages 1 and 2. Among them the router's carrier: a
+   `PropagationCarrier` built from `rfed::carry_upload` and `rfed::carry_get`
+   (outcomes through `UploadOutcome::in_lxmf_terms`), set with
+   `LxmfClient::set_propagation_carrier` once the held link to a version-3
+   node is set up. Checks: unit tests; the router driven end to end through
+   the carrier against the new node; compile-only builds for an iOS device
+   and for Android.
 4. **iOS moves.** RfedLink, RfedChannelClient, RfedDistroClient,
    RfedNotifyRegistrar, RfedCollect, MeshWake, ApnsTokenRegistrar, the
    notification extension; the default node, kept in one place (answer 1);
@@ -387,19 +392,22 @@ quoted words are the options he chose.
    update, the moved app tells its old node once to forget it, with today's
    request kept for just that. Stage 4 on.
 
-## 7. Points the standard leaves open
+## 7. Points the standard left open, settled
 
-For the session that owns the standard; the apps build what it says meanwhile.
+The three points raised from stage 1 are settled in the standard at
+`b721056` (2026-11-24, with James's answers):
 
-1. A device's refusal of a push has no reason named. The apps answer
-   `[false, "failed"]`.
-2. The hello's fourth list does not say whether a hash is a channel or a
-   Distro. A device that has lost its own record of one (a reinstall, an
-   identity brought from another device) cannot tell which pull to use.
-3. §11 has the old token removed first, but the old form gives no
-   acknowledgement (question 4).
-
-More are added here as the stages find them.
+1. A device refuses a push with the node's own reasons: `failed` when it
+   cannot keep the item, `invalid` when the data is not the standard's form
+   (§3.4). Built: `rfed::answer_push`.
+2. The hello's lists 1 and 2, or the device's own record, tell which pull an
+   entry of list 4 takes; an entry in neither is left over and expires
+   (§3.2). Built: `AfterHello` goes by the device's own record.
+3. The bridges' old removal address proves each removal, and the app
+   registers in the new form only once its removal is proved (§11, item 20).
+   The standard also has an unproved removal sent again with the next event.
+   By James's rule that is a retry, and it is with him: stage 4 builds the
+   log line and the gate, and not the second send until he answers.
 
 ## 8. Where it stands
 
@@ -462,6 +470,32 @@ without LXMF propagation, which waits for question 3.
   waiting; a wake address on a radio or a slow connection; no app calls any
   of it.
 
+**The router's hook in LXMF-rust, 2026-11-24** (LXMF-rust c589873, on its
+own, on the master session's go-ahead).
+
+- The router's propagation carrier speaks LXMF's own terms only: an upload
+  handed the message's `propagation_packed` and ended held, refused with
+  LXMF's error code, or not proved; a get handed LXMF's `/get` data and
+  answered as `/get` answers. With a carrier the router reads LXMF's cost from
+  the `lxmf.propagation` announce, as with none; with no carrier it does what
+  it did. Set with `LxmfClient::set_propagation_carrier`.
+- Removed from the port: the RFed carrier with its paths, its `bin`-wrapped
+  upload and today's answers; the reading of today's node announce and the
+  choice of carrier by it; the token bookkeeping; the C functions
+  `lxmf_client_sync_rfed_carrier`, `lxmf_propagation_carrier_complete` and
+  `lxmf_rfed_node_protocol_version`. Their RFed side is app-links'
+  (`rfed::carry_upload`, `rfed::carry_get`, `UploadOutcome::in_lxmf_terms`,
+  `rfed::NodeAnnounce`).
+- LXMF-rust's 185 tests pass (the carrier's rewritten for the new hook; the
+  four of what left went with it).
+- **The branch's apps do not build until stages 3 and 4**: the iOS app's
+  Swift (`LxmfClient.swift`, `RfedLink.swift`, `CRetichatFFI.h`, a test) and
+  the Android binding (`retichat-jni`) still call the removed functions.
+  Main and the M1's main checkouts are untouched.
+- Still RFed in LXMF-rust, outside the hook, for stage 8: the Distro code
+  (`distro.rs`), the `rfed.distro.*` custom types the name ledger knows, and
+  comments naming today's RFed addresses in `ffi.rs` and `lxm_router.rs`.
+
 **Stage 2, the phones' LXMF on the one link (answer 3), 2026-11-24**
 (app-links 90c26be, 3b3e205, 3cc50b0, 98e3faa).
 
@@ -483,10 +517,4 @@ without LXMF propagation, which waits for question 3.
 - Seen: a device that closes its link right after a push, before its
   `[true]` reaches the node, is woken for the same item and gets it again
   (§3.4: an item can come twice; the app knows it by its hash).
-- Waiting for the go-ahead: the router's hook in LXMF-rust. Today it holds
-  RFed's paths, wraps the upload in a `bin`, reads today's answers (`true`,
-  `[code]`) and takes LXMF's cost from the RFed announce. The change proposed:
-  two operations in LXMF's own terms (an upload that ends held, refused or not
-  proved; a get answered as LXMF's `/get`), LXMF's cost from the
-  `lxmf.propagation` announce, a plain setter on `LxmfClient`, and the RFed
-  announce reader, carrier and their FFI removed. Not changed until approved.
+- The router's hook in LXMF-rust: done on the go-ahead (above).
