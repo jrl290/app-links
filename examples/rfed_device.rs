@@ -602,6 +602,7 @@ fn main() {
                 say(&[
                     ("event", js("distro")),
                     ("key", js(&hex(&distro.get_private_key().expect("key")))),
+                    ("public_key", js(&hex(&distro.get_public_key().expect("key")))),
                     ("address", js(&hex(&rfed::distro_address(distro.hash.as_ref().unwrap())))),
                 ]);
             }

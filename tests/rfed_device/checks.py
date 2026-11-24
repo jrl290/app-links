@@ -690,7 +690,25 @@ def main():
         page = B.wait(lambda e: e.get("event") == "page", since)
         c.check("5.4", "B pulls it: the message starts with the Distro Address and opens with the Distro's key",
                 page and page.get("ok") and page.get("opened") == ["sync two"] and page.get("more") is False, page)
-        print("      note: a message for the Distro from outside (LXMF propagation) is left for the propagation stage", flush=True)
+
+        # §5.3: a message for the Distro, uploaded through LXMF as any sender's
+        # is: the node takes it and hands it to every device of the Distro.
+        sa, sb = A.mark(), B.mark()
+        up = B.ask(f"LXMSEND {key['public_key']} for the distro", "upload")
+        c.check("5.3", "an LXMF message for the Distro Address is taken: [true]", up and up.get("ok"), up)
+        pa = A.wait(lambda e: e.get("event") == "push" and e.get("opened") == "for the distro", sa)
+        pb = B.wait(lambda e: e.get("event") == "push" and e.get("opened") == "for the distro", sb)
+        c.check("5.3", "the node takes it for the Distro and pushes it to both its devices, each opening it with the Distro's key",
+                pa and pb and pa.get("transient_id") == up.get("transient_id"), (pa, pb))
+        close_link(B)
+        since = B.mark()
+        up = A.ask(f"LXMSEND {key['public_key']} while B sleeps", "upload")
+        wake = B.wait(lambda e: e.get("event") == "wake" and e.get("via") == "packet", since)
+        c.check("6.1", "with B holding no link, a message for its Distro wakes it: [its node, the transient id, no channel]",
+                up and wake and wake.get("node") == node_link and wake.get("message") == up.get("transient_id")
+                and wake.get("channel") is None, (up, wake))
+        page = B.wait(lambda e: e.get("event") == "page" and "while B sleeps" in (e.get("opened") or []), since)
+        c.check("5.4", "woken, B links, says hello and pulls it from the Distro's queue", page, B.events[-4:])
 
         # ── §8 LXMF on the link (James, answer 3: "Keep the one link") ──────
         a_key = A.wait(lambda e: e.get("event") == "ready")["public_key"]
