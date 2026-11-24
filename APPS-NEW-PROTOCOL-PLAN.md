@@ -1,0 +1,395 @@
+# Moving the apps to the new RFed protocol: the plan
+
+> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
+
+James, 2026-11-24: "Start moving the apps to the new protocol". The new
+protocol is the draft standard `RFed-spec-next/RFed.md`, version 3 (branch
+`next-protocol`, 2a2cf46), called "the standard" below, with its section
+numbers. Today's protocol is RFed-rust `SPEC.md` with RFed-spec's `Link.md`,
+`Channel.md` and `Notify.md`.
+
+What moves: the three Retichat clients (iOS, Android, web) and the shared
+Rust that both phones compile (app-links, through `rust/retichat-ffi` and
+`rust/retichat-jni`). The work is on branch `apps-new-protocol` in six repos
+(Retichat-ios, Retichat-android, Retichat-js, app-links, LXMF-rust,
+Reticulum-rust), in worktrees side by side in
+`~/Offline/Reticulum/apps-new-protocol/`, so that the apps' relative paths to
+the Rust resolve inside that folder. Nothing is pushed or merged.
+
+A moved app uses only version-3 nodes, and an old app only old-version nodes
+(§11). So no moved app can be released before a version-3 node runs in
+production. James has not scheduled that deploy.
+
+## 1. Where the new code goes
+
+- **The phones: once, in app-links.** A new module, `app-links/src/rfed.rs`,
+  holds the device side of the standard: the node's announce, the data of
+  every request and the form of every answer, the two pushes, the held link
+  that says hello, the post stamp, and later the wake and the Distro Sync
+  message. Both phones call it through retichat-ffi and retichat-jni. Today
+  the same forms are written twice, in Swift and again in Kotlin (RfedLink,
+  RfedChannelClient, RfedDistroClient, RfedNotifyRegistrar, MeshWake and the
+  token registrars: about 5,000 lines of Swift and 3,700 of Kotlin), with the
+  msgpack built byte by byte. The apps keep their stores, their screens and
+  the choices only they can make: which channels, which Distro, when to link.
+- **The web: in Retichat-js.** It has its own Reticulum stack (`lib/rns/`), so
+  it gets its own module of the new forms.
+- **Nothing new in the ports.** No RFed code goes into LXMF-rust or
+  Reticulum-rust (James, 11-17). Stamps are made with the stamper as it is,
+  `reticulum_rust::lxstamper`, our port of LXMF's `LXStamper`. Two RFed
+  pieces already inside LXMF-rust are overlap that the moved apps stop
+  using, to be moved out later and not grown: the Distro code (the Distro
+  Sync proof in an upload, Distro wrap and unwrap) and the RFed carrier of
+  LXMF propagation with its reading of the node's announce
+  (`recall_rfed_node_announce`).
+
+## 2. What the standard asks of a device, and what changes
+
+"Shared Rust" is app-links; "phones" is the same change in iOS and Android,
+whose RFed files are a port of each other.
+
+### §2 Which node
+
+The standard: use only a node whose `rfed.link` announce says version 3,
+`[name, cost, 3, backup]`. The cost of a post is read there.
+
+- Shared Rust: reads that announce; tells whether the node may be used.
+- Phones: `RfedLink.protocolVersion` (LXMF-rust's reading of today's
+  announce) gives way to the shared reading. A node of another version is
+  not used: nothing is sent to it. The default node changes (question 1).
+- Web: today it reads only the `lxmf.propagation` announce; it also reads the
+  `rfed.link` announce, for the version and the cost of a post.
+
+### §3.1 The link: identify, then hello
+
+The standard: one link to the node's `rfed.link`; Reticulum's identify; then
+`/hello`, and nothing else until it is answered. `no_identity` closes the
+link. Until the hello is answered `true`, the node refuses everything else
+with `no_hello`.
+
+- Shared Rust: the held link gets a hello. Today it identifies before it
+  reports the link ACTIVE, so that no request can go first. Now it identifies,
+  sends `/hello`, and reports ACTIVE only once the answer is `[true, ...]`.
+  A refused hello closes the link and reports its reason. No request of the
+  apps can then go before the hello, by construction, as with identify today.
+- Phones: `RfedLink.ensure` sets up the hello. The binders that run on each
+  new link (`/channel/stream/open`, `/propagation/stream/open`) go: the hello
+  makes the link the device's link for everything.
+- Web: `_onRfedLinkEstablished` identifies, says hello, then goes on;
+  `_bindRfedLinkForDistroPush` goes.
+
+### §3.2 The hello's answer
+
+The standard: six positions: the device's channels with their wake flags, its
+Distro Addresses with whether the node holds the announce, its relays, how
+many items wait under each channel or Distro, how many LXMF messages are held
+for it, and a VIP's own post cost. The device sends only the differences,
+pulls what waits, and fetches from LXMF when the fifth is not zero.
+
+- Shared Rust: reads the answer, and gives the differences between it and
+  what the app keeps, so that both phones do the same.
+- Phones and web: at each hello, from their own stores: subscribe what the
+  node has lost, unsubscribe what they no longer want, then pull what waits,
+  in RfedCollect's order (Distro, LXMF, then channels). Today every channel is
+  subscribed again at every start.
+
+### §3.3 Answers
+
+The standard: every answer is `[true, ...]` or `[false, reason]`, the reason a
+string. Today the answers are bare `true` or `false`, `[true, cost]`, bare
+numbers (`0xF0` to `0xF5`) or a byte code, depending on the request.
+
+- Shared Rust: one reading of every answer, with the refusals named.
+- Phones and web: each caller acts on the reason.
+
+### §3.4 Pushes on the link
+
+The standard: `/channel/delivery` with `[channel, post]`, and `/lxmf/delivery`
+with one LXMF message, each answered `[true]`. Anything else counts as not
+delivered. An item can come twice; a device knows it by its hash.
+
+- Shared Rust: reads the two pushes. The held link answers a push `[true]`, or
+  `[false, "failed"]` when the app could not keep it. Today it answers the
+  bare msgpack `true`, which a version-3 node counts as not delivered.
+- Phones and web: the `/delivery` and `/notify` pushes go; `/channel/delivery`
+  takes the new array. Posts are already told apart by their content.
+
+### §3.5 Pulls
+
+The standard: `/channel/pull` with a channel answers
+`[true, [post, ...], more]`; `/distro/pull` with `nil` answers
+`[true, [message, ...], more]`, each message starting with its Distro Address.
+A page that holds anything comes as a Resource.
+
+- Shared Rust: reads the pages; the caller pulls again while `more` is true.
+- Phones: RfedChannelClient's pull (today `[[[hash, post], ...], more]`),
+  RfedDistroClient's pull, and the iOS notification extension's two pulls.
+- Web: `_pullDistroMessages` and the channel's "load more".
+
+### §3.6 Forget me
+
+The standard: `/forget` at a node the device gives up, and at each node when
+the identity is removed from the app.
+
+- Shared Rust: the form.
+- Phones and web: sent when the user changes node or removes the identity.
+  It takes the place of `/notify/clear`.
+
+### §4 Channels
+
+The standard: `/channel/subscribe` `[channel, wake]`, the wake flag being
+"wake me for a post I could not be given live"; `/channel/unsubscribe`
+`channel`; `/channel/publish` `[channel, post, stamp or nil]`, stamped at the
+announced cost over SHA-256 of channel and post with 16 rounds, and after a
+`stamp_invalid` the device asks the network for the node's announce before it
+stamps another post; `/channel/pull`.
+
+- Shared Rust: the forms and the post's stamp.
+- Phones: RfedChannelClient sends no signed payload and no channel name; the
+  wake flag is the channel's push setting, in place of a `/notify/register` row
+  for each channel; the cost comes from the announce, not from the answer to
+  subscribe; `/channel/stream/open` goes.
+- Web: `channel_publish.js` sends the array, stamped from the announce.
+
+### §5 Distros
+
+The standard: `/distro/register` `[Distro public key, the Distro identity's
+signature over the device's 64-byte public key]`, for the caller only;
+`/distro/unregister` `Distro Address`; `/distro/announce` `[announce data,
+ratchet]`, handed in after registering when the node holds none, whenever its
+app_data changes, and at a hello a day or more after the last one;
+`/distro/pull`; and Distro Sync by `/distro/sync`: the 16 bytes
+`rfed.distro.sync`, the LXMF message for the Distro, and LXMF's propagation
+stamp over both, at the node's LXMF cost less LXMF's flexibility.
+
+- Shared Rust: the forms, the Distro's announce data, the Distro Sync message
+  and its stamp.
+- Phones: RfedDistroClient and the Distro outbox. What a device owes its
+  Distro (DESIGN_PRINCIPLES §3, the decided exception) goes by `/distro/sync`
+  and is proved by its `[true]`, in place of an LXMF upload carrying the
+  Distro Sync proof. `/distro/list` goes. The announce is handed in by the
+  three rules, not at every start.
+- Web: `distro_sync.js` likewise.
+- Unchanged, because the node never reads them: what a Distro Sync message
+  holds, the Distro List, groups, and offline use of a Distro with its own
+  addresses (`rfed.distro.direct.<random>`).
+
+### §6 Wakes
+
+The standard: the device makes an **alias**, an identity for wakes only, and
+keeps it; its wake address is `rfed.notify` under the alias.
+`/notify/register` `[alias public key, bridge]` registers a relay: the push
+bridge's `rfed.push` address, or `nil` where the device hosts its wake
+address. The same relays go to the backup node. At the bridge: a link to
+`rfed.push`, identified with the alias, then `/register` `[token,
+environment]` (Apple: `"sandbox"` or `"production"`; Google: `nil`), and
+`/unregister` `nil`. A push carries `id` (32 hex) and `wake` (base64): the
+wake encrypted to the alias, which opens to `[node, message, channel]`. If
+`node` is the device's home or backup node, the device links there, says hello
+and pulls; any other wake it ignores. One notification for one `id`. A device
+hosts its wake address when a mesh radio is set up, or when its connection to
+the node is a low data rate one (the link's round trip over 1 second): it
+announces it there when it has not in the last day, and proves every packet
+that reaches it.
+
+- Shared Rust: the alias, its wake address, opening and reading a wake, the
+  bridge's two requests; the wake address hosted by app-links' held addresses,
+  proving all.
+- iOS: ApnsTokenRegistrar (today a map sent to `apns.register`) registers on a
+  link to `rfed.push`; the notification extension reads `rfed.wake`, opens it
+  with the alias it shares with the app, then links, says hello and pulls;
+  MeshWake hosts the alias's address, not one under the device's own
+  identity, and also on a low data rate connection; ApnsBridgeHashes holds one
+  `rfed.push` address.
+- Android: FcmTokenRegistrar, RetichatFcmService and WakeWorker (data fields
+  `id` and `wake`), MeshWake, FcmBridgeHashes.
+- Web: nothing. A browser has no bridge and hosts no wake address; with no
+  relay it is never woken (§6.1) and gets what waits at its next hello, as a
+  closed tab does today.
+
+### §7 Backup
+
+The standard: a silent registration at a second node (the nearest whose
+announce says `backup`, or the user's choice), kept in step with the home
+node's lists; activated with `since` when the app cannot link to its home
+node; silent again when home is back; `/forget` at a node given up.
+
+- Shared Rust: the hello's `[active, since]`. Nothing else new.
+- Phones and web: new in each app: the backup node in settings, the second
+  link when registrations change, the switch over and back.
+
+### §8 LXMF propagation
+
+The standard: on the link, `/propagation/upload` `[timebase, [message]]`
+answered `[true]` or `[false, reason]`, and `/propagation/get` as LXMF's
+`/get`; LXMF's cost and limit are read from the node's `lxmf.propagation`
+announce. Any LXMF client may also use `lxmf.propagation` itself.
+
+- Today the router's propagation goes on rfed.link through the RFed carrier
+  inside LXMF-rust, and the Distro Sync proof rides in the upload. Which way
+  the moved phones go is question 3.
+- Web: `/propagation/stream/open` goes; `/get` and the upload stay.
+
+### §10 Renewal
+
+A hello renews everything the device has at that node, and nothing else does.
+A device that keeps one link open for weeks says hello on it again before 30
+days are over.
+
+- Shared Rust: a hello on each new link, and on request on a held link.
+- Phones: a hello on the held link once a day.
+
+### §11 The move itself
+
+- Only version-3 nodes (§2 above).
+- The old push token is removed at the bridge in the old form (a map
+  `{subscriber_hash: Device Address}` to `apns.unregister` or
+  `fcm.unregister`) before the token is registered in the new form
+  (question 4).
+
+## 3. What of today's protocol goes
+
+From the three clients, once all three have moved (the last stage deletes it;
+it is not kept beside the new code):
+
+- **Addresses:** the device's inbox `rfed.delivery` (the web announces one),
+  `rfed.notify` under the device's own identity, and the bridges' old
+  addresses `apns.register`, `apns.relay`, `fcm.register`, `fcm.relay` (the
+  old removal address is used once, §11).
+- **Requests:** `/channel/stream/open`, `/propagation/stream/open`,
+  `/distro/list`, `/notify/clear`, the three forms of `/notify/register` with
+  a hex relay and a row for each channel, the signed payload `[value, public
+  key, signature]`, the Distro Sync proof as an upload's third element, and
+  posts as bare packets.
+- **Pushes:** `/delivery` and `/notify`.
+- **Answers:** bare `true` and `false`, `[true, cost]`, the byte codes.
+- **Wakes:** the map `{receiver, channel, message}`, and the push's `rfed`
+  fields `receiver`, `channel` and `message` in hex.
+- **In LXMF-rust**, no longer called by the moved apps: the reading of
+  today's node announce and, by question 3, the RFed carrier; the Distro Sync
+  proof. Listed for moving out of the port.
+
+## 4. Stages
+
+Each stage is built on the branch, committed, unit-tested, and run on the M5
+against the new node (`RFed-python`) on a private network on 127.0.0.1.
+
+1. **The link, in the shared Rust.** `rfed.rs`: the node's announce; the data
+   and answer of every request a device makes; the two pushes, answered
+   `[true]`; the post's stamp. The held link says hello after identify and is
+   ACTIVE only on `[true, ...]`. Checks: unit tests; a scripted device in Rust
+   (`examples/rfed_device.rs`) against the new node on the M5, two devices:
+   hello and its lists, subscribe, posts with no cost and with one, a live
+   push to both devices, a post that waits and is pulled, Distro registration,
+   a relay, forget; and the version check against an old-version announce.
+   No app changes.
+2. **Distros, wakes and LXMF, in the shared Rust.** The alias, opening a wake,
+   the bridge's requests, the device's own wake address; the Distro's
+   announce, its pull and Distro Sync; propagation by the way question 3
+   chooses. Checks: unit tests; the scripted device against the new node and
+   the bridges of `push-new-form` with pushes written to a file, not sent: a
+   wake through a bridge, one straight to the device, a Distro message and a
+   Distro Sync message between two devices.
+3. **The phones' bindings.** One set of calls in retichat-ffi and
+   retichat-jni over stages 1 and 2. Checks: unit tests; compile-only builds
+   for an iOS device and for Android.
+4. **iOS moves.** RfedLink, RfedChannelClient, RfedDistroClient,
+   RfedNotifyRegistrar, RfedCollect, MeshWake, ApnsTokenRegistrar, the
+   notification extension, the default node. Checks: the moved app in a
+   simulator on the M5 against the new node: channels, a Distro with a
+   scripted second device, a wake through the bridge into a file, chats both
+   ways; then beside today's node and today's app (the side-by-side rig of
+   11-23): posts, Distro messages and chats cross.
+5. **Android moves.** The same in Kotlin. Checks: the emulator on the M5, the
+   same list; the Pixel 5 last (`phone.sh` puts it back).
+6. **The web moves.** Checks: `npm test`; a browser on the M5 against the new
+   node through a PHP node on 127.0.0.1 (a private PHP node and its rnsd are
+   set up for this stage).
+7. **Backup** in all three. Checks: two new nodes on the M5, the home node
+   stopped and started again.
+8. **What goes is deleted**, and the overlap in LXMF-rust is listed for moving
+   out. Checks: every stage's checks again.
+
+## 5. What the update does to someone who updates
+
+- **Their node.** The moved app uses only a version-3 node, so it is released
+  only once one runs in production (question 1).
+- **What waits for them at the old node.** The moved app does not speak to
+  the old node again. Posts and Distro messages there reach the new node by
+  the transition sync, where the new node lists the old one in its settings
+  (§11 item 3): it fetches all the old node holds for its devices' channels
+  and Distros, up to 30 days back, and hands it to the device. So nothing is
+  missed, and posts they already had may come again; the app shows each once.
+  LXMF messages for their Device Address in the old node's store reach the
+  new node by LXMF's own sync between the two nodes (§11: the new node takes
+  stamps of 8). So nothing is lost if the production setup lists the old node
+  at the new one and the two LXMF nodes peer. Left at the old node: its rows
+  for the device (subscriptions, Distro registration, relay rows) and a queue
+  that stops at its limit (question 5).
+- **Their old push token.** Removed at the bridge in the old form, then
+  registered in the new form under the alias's wake address (§11, §6.4). From
+  then on the bridge drops the old node's wakes for that device, and the new
+  node wakes it.
+- **Their Distros.** The Distro Identity and the Distro List do not change. At
+  the first hello the app registers under the Distro at the new node and hands
+  in a fresh announce of the Distro Address. A Distro whose other devices are
+  not updated yet keeps working across the two nodes by the transition sync
+  (the side-by-side test of 11-23/24 crossed Distro messages both ways). Their
+  Distro Sync reaches an old app as an ordinary message to the Distro (an
+  old-version node is handed it without its mark), and the old app reads it
+  as it does today.
+- **Their channels.** Subscribed at the new node at the first hello, each
+  with its wake flag from the channel's push setting. Posts cross between the
+  two nodes by the transition sync.
+- **Chats, Groups, names, photos and reactions** do not change: they are LXMF
+  and rules between clients.
+
+## 6. Questions for James
+
+None of these holds up stage 1.
+
+1. **The default node.** Today the apps' default RFed node is the NAS's node,
+   an old-version node, and a user may type another one into Settings. A moved
+   app can use only a version-3 node, and an old app only an old-version
+   node. Should the moved apps default to a new-version node run beside
+   today's on the NAS, under an identity of its own, each node listing the
+   other for the transition? Needed before stage 4 is released.
+2. **A chosen node of the old version.** Today the app uses whatever node the
+   user typed in, whatever it announces. When the node a user chose announces
+   an old version, should the moved app say so and use no node, or use its
+   default node?
+3. **Where a phone's LXMF messages go.** Today a phone sends and fetches its
+   LXMF messages on its one link to RFed, through code inside our LXMF port.
+   The standard allows the same on the link, or the node's LXMF address as
+   any LXMF app uses it. Keeping the link means the carrier moves out of the
+   LXMF port into app-links, with the new answers; the LXMF address means a
+   second link while messages go and come, and no RFed code for it at all.
+   Which?
+4. **Knowing that the old push token was removed.** Today the bridges' old
+   removal addresses (`apns.unregister`, `fcm.unregister`) answer nothing and
+   prove nothing, so an app cannot know its removal arrived. The standard has
+   an updated app remove its old token there before it registers the new form
+   (§11). Is one removal sent on a link to that address enough (the link coming
+   up shows the bridge is there, not that it took the removal), or should the
+   bridges' old removal address prove what it takes (a change on the bridges'
+   branch, which this work does not touch)?
+5. **The old node's rows for an updated device.** Today the old node keeps a
+   device's subscriptions, Distro registration and relays with no end. After
+   the update nothing tells it the device has gone: it keeps queuing items for
+   the device up to its limit and sends wakes the bridge then drops. Should the
+   moved app tell its old node once to forget it, with today's requests (that
+   bit of old code kept for one start), or leave the old node as it is?
+
+## 7. Points the standard leaves open
+
+For the session that owns the standard; the apps build what it says meanwhile.
+
+1. A device's refusal of a push has no reason named. The apps answer
+   `[false, "failed"]`.
+2. The hello's fourth list does not say whether a hash is a channel or a
+   Distro. A device that has lost its own record of one (a reinstall, an
+   identity brought from another device) cannot tell which pull to use.
+3. §11 has the old token removed first, but the old form gives no
+   acknowledgement (question 4).
+
+More are added here as the stages find them.
