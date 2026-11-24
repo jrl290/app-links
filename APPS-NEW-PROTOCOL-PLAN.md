@@ -461,3 +461,32 @@ without LXMF propagation, which waits for question 3.
   propagation (with question 3); the Google bridge; the Distro Sync wake at 64
   waiting; a wake address on a radio or a slow connection; no app calls any
   of it.
+
+**Stage 2, the phones' LXMF on the one link (answer 3), 2026-11-24**
+(app-links 90c26be, 3b3e205, 3cc50b0, 98e3faa).
+
+- `src/rfed.rs`: the RFed carrier. `carry_upload` sends LXMF's packed upload
+  as it is on `/propagation/upload` and reads `[true]` or `[false, reason]`
+  (`UploadOutcome`); `carry_get` sends each request of LXMF's get on
+  `/propagation/get` and hands back LXMF's answer. Each is decided by its own
+  events; on a fast route the wait to the first sign of its answer, and
+  between a Resource's progress, is watched against 5 seconds. 24 unit tests;
+  the crate's 115 pass.
+- On the M5 (run `stage2-133352`), 86 of 86 checks with stages 1 and 2:
+  besides the above, an LXMF message uploaded on the link and pushed live to
+  the device it is for, named by its transient id; one collected with LXMF's
+  two-phase get on the link, the one already pushed reported had, and the
+  node then holding none; a message for the Distro uploaded through LXMF,
+  taken by the node and pushed to both devices; one that woke a device holding
+  no link, which then pulled it; and the bridge's proof of the old removal,
+  which `push-new-form` gives since 0c5bf8e (answer 4).
+- Seen: a device that closes its link right after a push, before its
+  `[true]` reaches the node, is woken for the same item and gets it again
+  (§3.4: an item can come twice; the app knows it by its hash).
+- Waiting for the go-ahead: the router's hook in LXMF-rust. Today it holds
+  RFed's paths, wraps the upload in a `bin`, reads today's answers (`true`,
+  `[code]`) and takes LXMF's cost from the RFed announce. The change proposed:
+  two operations in LXMF's own terms (an upload that ends held, refused or not
+  proved; a get answered as LXMF's `/get`), LXMF's cost from the
+  `lxmf.propagation` announce, a plain setter on `LxmfClient`, and the RFed
+  announce reader, carrier and their FFI removed. Not changed until approved.
