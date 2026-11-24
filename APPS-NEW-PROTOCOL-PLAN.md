@@ -399,7 +399,7 @@ More are added here as the stages find them.
 
 **Stage 1, built and checked 2026-11-24** (app-links b59a55b, 15680d2).
 
-- `src/rfed.rs`: the forms above; 16 unit tests. The whole crate's 106 tests
+- `src/rfed.rs`: the forms above; 15 unit tests. The whole crate's 106 tests
   pass.
 - The held link's opening (`LinkOpening`, `AppLinks::set_link_opening`,
   `AppLinks::repeat_opening`). Found while building: `AppLinks::status`
