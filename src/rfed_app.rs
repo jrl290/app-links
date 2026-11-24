@@ -393,8 +393,9 @@ pub fn bridge_token(
 /// at the app's next start (§11, James 2026-11-24).
 ///
 /// With no path to the old removal address yet, the path is asked for and the
-/// packet goes when it arrives, within Reticulum's own path request time;
-/// a path that does not come is told as not proved.
+/// packet goes when it arrives, within Reticulum's own path request time; a
+/// path that does not come is told as not proved, `proved(false)`, like a
+/// packet that went and was not proved.
 pub fn old_token_removal(bridge: &[u8], apple: bool, device: &[u8], proved: Arc<dyn Fn(bool) + Send + Sync>) -> Result<(), String> {
     let device: Address = device.try_into().map_err(|_| "a Device Address is 16 bytes".to_owned())?;
     let bridge_identity = Identity::recall(bridge).ok_or_else(|| "the bridge's key is not known".to_owned())?;
@@ -407,6 +408,7 @@ pub fn old_token_removal(bridge: &[u8], apple: bool, device: &[u8], proved: Arc<
     )?
     .hash;
     let data = rfed::old_token_removal(&device);
+    let unproved = proved.clone();
     let send = move || {
         let failed = proved.clone();
         let done = proved.clone();
@@ -429,7 +431,10 @@ pub fn old_token_removal(bridge: &[u8], apple: bool, device: &[u8], proved: Arc<
         .spawn(move || {
             let budget = std::time::Duration::from_secs_f64(reticulum_rust::transport::PATH_REQUEST_TIMEOUT);
             if !Transport::wait_for_path(&removal, budget) {
+                // Nothing went, so nothing can be proved: said as not proved,
+                // for the app's one send at its next start.
                 crate::log(&format!("[RFED] no path to the old removal address {} came", hex(&removal)), reticulum_rust::LOG_NOTICE, false, false);
+                unproved(false);
                 return;
             }
             if let Err((e, told)) = send() {
