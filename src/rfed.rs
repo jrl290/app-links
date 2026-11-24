@@ -95,6 +95,9 @@ pub enum NotAccepted {
     /// No form the standard gives for that answer: a node of another
     /// version, or a fault at one end. Says what was wrong.
     Unreadable(&'static str),
+    /// No answer came: the link did not come up, closed first, or the request
+    /// failed by its own events.
+    NotAnswered,
 }
 
 impl NotAccepted {
@@ -103,6 +106,7 @@ impl NotAccepted {
         match self {
             NotAccepted::Refused(reason) => reason,
             NotAccepted::Unreadable(what) => what,
+            NotAccepted::NotAnswered => "no answer",
         }
     }
 
@@ -117,6 +121,7 @@ impl std::fmt::Display for NotAccepted {
         match self {
             NotAccepted::Refused(reason) => write!(f, "refused: {reason}"),
             NotAccepted::Unreadable(what) => write!(f, "unreadable answer: {what}"),
+            NotAccepted::NotAnswered => write!(f, "no answer"),
         }
     }
 }
@@ -651,6 +656,341 @@ pub fn hello_opening(
     }
 }
 
+// ── §6 Wakes ────────────────────────────────────────────────────────────────
+
+/// A device's wake address: `rfed.notify` under its alias (§6.2). The alias
+/// is an identity the device makes for wakes alone, keeps, and never uses as
+/// its own.
+pub fn wake_address(alias_identity_hash: &[u8]) -> Address {
+    address_of(alias_identity_hash, APP_NAME, &[WAKE_ASPECT])
+}
+
+/// A push bridge's one address, `rfed.push` under its identity (§6.4).
+pub fn bridge_address(bridge_identity_hash: &[u8]) -> Address {
+    address_of(bridge_identity_hash, APP_NAME, &[BRIDGE_ASPECT])
+}
+
+fn address_of(identity_hash: &[u8], app_name: &str, aspects: &[&str]) -> Address {
+    Destination::hash(Some(identity_hash), app_name, aspects)
+        .as_slice()
+        .try_into()
+        .expect("a destination hash is 16 bytes")
+}
+
+/// What a wake says (§6.3): `[node, message, channel or nil]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wake {
+    /// The link address of the node that sent it, where the device fetches.
+    pub node: Address,
+    /// The hash of the item it is for: LXMF's transient id of a message
+    /// ([`transient_id`]), or a post's hash ([`post_hash`]).
+    pub message: [u8; 32],
+    /// The channel, for a post; `None` for a message.
+    pub channel: Option<Address>,
+}
+
+impl Wake {
+    /// Read a packed wake: what a packet to the wake address carries, once
+    /// Reticulum has decrypted it.
+    pub fn read(packed: &[u8]) -> Option<Self> {
+        let value = unpack(packed)?;
+        match as_array(&value)? {
+            [node, message, channel] => Some(Self {
+                node: as_address(node)?,
+                message: as_bin(message)?.try_into().ok()?,
+                channel: match channel {
+                    Value::Nil => None,
+                    other => Some(as_address(other)?),
+                },
+            }),
+            _ => None,
+        }
+    }
+
+    /// The wake packed as a node packs it.
+    pub fn pack(&self) -> Vec<u8> {
+        pack(&Value::Array(vec![
+            bin(&self.node),
+            bin(&self.message),
+            bin_or_nil(self.channel.as_ref().map(|c| &c[..])),
+        ]))
+    }
+
+    /// Open a wake that came through a bridge: the bytes the push's `wake`
+    /// field carries (base64 in the push; decode it first), encrypted to the
+    /// alias's own key and to no ratchet. `None` when the alias cannot open
+    /// it or it is not a wake.
+    pub fn open(alias: &Identity, encrypted: &[u8]) -> Option<Self> {
+        let mut alias = alias.clone();
+        Self::read(&alias.decrypt(encrypted).ok()?)
+    }
+
+    /// Whether the wake names one of `nodes`, the device's home and backup
+    /// nodes. A device acts on no other wake (§6.3).
+    pub fn names(&self, nodes: &[Address]) -> bool {
+        nodes.contains(&self.node)
+    }
+
+    /// The `id` a bridge's push carries for this wake to `wake_address`: the
+    /// first 16 bytes of SHA-256(wake address | message), one for the item
+    /// whichever node woke for it, so the app shows one notification (§6.4).
+    pub fn push_id(&self, wake_address: &Address) -> [u8; 16] {
+        let mut hasher = Sha256::new();
+        hasher.update(wake_address);
+        hasher.update(self.message);
+        let hash: [u8; 32] = hasher.finalize().into();
+        hash[..16].try_into().expect("16 of 32 bytes")
+    }
+}
+
+/// Host the device's wake address (§6.5): held by app-links under the alias,
+/// proving every packet that reaches it, as a bridge proves its own. Each
+/// packet goes to `on_wake`, read as a wake or `None` when it is none. The
+/// device announces the address itself, where §6.5 says
+/// (`AppLinks::announce_held`); a path request for it Reticulum answers.
+/// Returns the wake address.
+pub fn host_wake_address(alias: &Identity, on_wake: Arc<dyn Fn(Option<Wake>) + Send + Sync>) -> Result<Address, String> {
+    let held = crate::AppLinks::hold_address(crate::HeldAddress {
+        identity: alias.clone(),
+        app_name: APP_NAME.to_owned(),
+        aspects: vec![WAKE_ASPECT.to_owned()],
+        ratchets_path: None,
+        accepts_links: false,
+        default_app_data: None,
+        on_packet: Some(Arc::new(move |plaintext: &[u8]| {
+            on_wake(Wake::read(plaintext));
+            true
+        })),
+        requests: Vec::new(),
+    })?;
+    held.as_slice().try_into().map_err(|_| "a held address of another length".to_owned())
+}
+
+/// `/register` at a push bridge (§6.4): the token, filed under the wake
+/// address of the alias, on a link to the bridge's `rfed.push` identified with
+/// the alias. Returns at once; `done` gets the outcome, once. `Err` when the
+/// bridge's key is not known yet (ask the network for its path first) or no
+/// path to it is.
+pub fn register_token(
+    bridge: &Address,
+    alias: &Identity,
+    token: &str,
+    environment: Option<&str>,
+    done: Arc<dyn Fn(Result<(), NotAccepted>) + Send + Sync>,
+) -> Result<(), String> {
+    ask_bridge(bridge, alias, path::BRIDGE_REGISTER, bridge_register(token, environment), done)
+}
+
+/// `/unregister` at a push bridge (§6.4): forgets the alias's token there.
+pub fn unregister_token(
+    bridge: &Address,
+    alias: &Identity,
+    done: Arc<dyn Fn(Result<(), NotAccepted>) + Send + Sync>,
+) -> Result<(), String> {
+    ask_bridge(bridge, alias, path::BRIDGE_UNREGISTER, nothing(), done)
+}
+
+fn ask_bridge(
+    bridge: &Address,
+    alias: &Identity,
+    path: &str,
+    data: Vec<u8>,
+    done: Arc<dyn Fn(Result<(), NotAccepted>) + Send + Sync>,
+) -> Result<(), String> {
+    let bridge_identity = Identity::recall(bridge).ok_or_else(|| "the bridge's key is not known".to_owned())?;
+    let answered = done.clone();
+    crate::AppLinks::request_once_identified(
+        &bridge_identity,
+        APP_NAME,
+        &[BRIDGE_ASPECT.to_owned()],
+        path,
+        data,
+        Some(alias.clone()),
+        Arc::new(move |answer: Vec<u8>| answered(read_accepted(&answer))),
+        Arc::new(move || done(Err(NotAccepted::NotAnswered))),
+    )
+}
+
+/// Today's removal of a push token at a bridge (§11): the map
+/// `{"subscriber_hash": Device Address}`, which the bridge's old removal
+/// address takes. An app that changes to the standard sends it once, before it
+/// registers its token in the new form, so that the bridge's file no longer
+/// ties its wake address to its Device Address.
+pub fn old_token_removal(device_address: &Address) -> Vec<u8> {
+    pack(&Value::Map(vec![(Value::from("subscriber_hash"), bin(device_address))]))
+}
+
+/// The old removal address of each bridge (§11): `apns.unregister` at
+/// Apple's, `fcm.unregister` at Google's.
+pub const OLD_APPLE_REMOVAL: (&str, &str) = ("apns", "unregister");
+pub const OLD_GOOGLE_REMOVAL: (&str, &str) = ("fcm", "unregister");
+
+// ── §5 Distros ──────────────────────────────────────────────────────────────
+
+/// A Distro Address: the `lxmf.delivery` address of the Distro identity.
+pub fn distro_address(distro_identity_hash: &[u8]) -> Address {
+    address_of(distro_identity_hash, "lxmf", &["delivery"])
+}
+
+/// The signature `/distro/register` carries (§5.1): the Distro identity's
+/// over the device's own 64-byte public key.
+pub fn distro_registration_signature(distro: &Identity, device_public_key: &[u8]) -> Result<[u8; 64], String> {
+    distro
+        .sign(device_public_key)
+        .as_slice()
+        .try_into()
+        .map_err(|_| "a signature of another length".to_owned())
+}
+
+/// The first 10 bytes of SHA-256("lxmf.delivery"): the name hash of every
+/// `lxmf.delivery` address, which a Distro's announce must carry (§5.2).
+pub fn lxmf_delivery_name_hash() -> [u8; 10] {
+    let full: [u8; 32] = Sha256::digest(b"lxmf.delivery").into();
+    full[..10].try_into().expect("10 of 32 bytes")
+}
+
+/// The data of a Reticulum announce of the Distro Address, made and signed
+/// with the Distro identity as Reticulum makes an announce (§5.2):
+///
+/// ```text
+/// public key (64) | name hash (10) | random hash (10) | ratchet (32, when given) | signature (64) | app_data
+/// ```
+///
+/// The random hash is 5 random bytes and the time in whole seconds, 5 bytes
+/// big-endian, as Reticulum writes it: the network takes an announce in as new
+/// only when that time is later than its last one's. The signature covers the
+/// Distro Address, then everything before it, then the app_data. What the
+/// app_data says is between clients. Hand it in with `/distro/announce`
+/// ([`distro_announce`], with `ratchet` true when one is given).
+pub fn distro_announce_data(distro: &Identity, ratchet: Option<&[u8; 32]>, app_data: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let public_key = distro.get_public_key()?;
+    let distro_hash = distro.hash.as_ref().ok_or_else(|| "the Distro identity has no hash".to_owned())?;
+    let address = distro_address(distro_hash);
+    let mut random_hash = reticulum_rust::identity::get_random_hash()[..5].to_vec();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "the clock is before 1970".to_owned())?
+        .as_secs();
+    random_hash.extend_from_slice(&now.to_be_bytes()[3..]);
+
+    let mut signed = address.to_vec();
+    signed.extend_from_slice(&public_key);
+    signed.extend_from_slice(&lxmf_delivery_name_hash());
+    signed.extend_from_slice(&random_hash);
+    if let Some(ratchet) = ratchet {
+        signed.extend_from_slice(ratchet);
+    }
+    if let Some(app_data) = app_data {
+        signed.extend_from_slice(app_data);
+    }
+    let signature = distro.sign(&signed);
+
+    let mut announce = signed[16..].to_vec();
+    let at = announce.len() - app_data.map_or(0, <[u8]>::len);
+    announce.splice(at..at, signature);
+    Ok(announce)
+}
+
+/// The Distro Address a message for a Distro starts with: the first 16 bytes
+/// of what `/distro/pull` and `/lxmf/delivery` hand over (§5.4), and the rest.
+pub fn split_distro_message(message: &[u8]) -> Option<(Address, &[u8])> {
+    (message.len() > 16).then(|| (message[..16].try_into().expect("16 bytes"), &message[16..]))
+}
+
+/// LXMF's transient id of a message as LXMF would upload it, with no stamp
+/// and no mark: SHA-256 of it. A wake for the message names it (§6.3).
+pub fn transient_id(message: &[u8]) -> [u8; 32] {
+    Sha256::digest(message).into()
+}
+
+/// The 16 ASCII bytes in front of a Distro Sync message (§5.5).
+pub const SYNC_MARK: &[u8; 16] = b"rfed.distro.sync";
+
+/// What the node's `lxmf.propagation` announce says of LXMF's terms (LXMF
+/// 1.1.1): `[legacy, timebase, state, per-transfer limit in kB, per-sync
+/// limit, [cost, flexibility, peering cost], metadata]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropagationTerms {
+    /// LXMF's stamp cost for a message.
+    pub cost: u32,
+    /// How far below it LXMF takes a stamp.
+    pub flexibility: u32,
+    /// The largest message, with its stamp, in bytes (the announce gives
+    /// kilobytes of 1,000 bytes); `None` when it gives none.
+    pub limit: Option<usize>,
+}
+
+impl PropagationTerms {
+    /// Read an `lxmf.propagation` announce's app_data.
+    pub fn read(app_data: &[u8]) -> Option<Self> {
+        let value = unpack(app_data)?;
+        let items = as_array(&value)?;
+        let costs = as_array(items.get(5)?)?;
+        let cost = u32::try_from(as_uint(costs.first()?)?).ok()?;
+        let flexibility = match costs.get(1) {
+            Some(value) => u32::try_from(as_uint(value)?).ok()?,
+            None => 0,
+        };
+        let limit = match items.get(3)? {
+            Value::Nil => None,
+            Value::F64(kb) => Some((*kb * 1000.0) as usize),
+            Value::F32(kb) => Some((*kb as f64 * 1000.0) as usize),
+            other => Some(usize::try_from(as_uint(other)?).ok()?.checked_mul(1000)?),
+        };
+        Some(Self { cost, flexibility, limit })
+    }
+
+    /// The worth a stamp needs at the node: the cost less the flexibility,
+    /// as for a message a device uploads (§5.5, §8).
+    pub fn asks(&self) -> u32 {
+        self.cost.saturating_sub(self.flexibility)
+    }
+}
+
+/// The `lxmf.propagation` address of the node whose identity hash is
+/// `node_identity_hash`.
+pub fn propagation_address(node_identity_hash: &[u8]) -> Address {
+    address_of(node_identity_hash, "lxmf", &["propagation"])
+}
+
+/// LXMF's terms at the node, from the newest `lxmf.propagation` announce
+/// Reticulum holds of it.
+pub fn heard_propagation(node_identity_hash: &[u8]) -> Option<PropagationTerms> {
+    Identity::recall_app_data(&propagation_address(node_identity_hash)).and_then(|app_data| PropagationTerms::read(&app_data))
+}
+
+/// The data of `/distro/sync`, before it is packed ([`distro_sync`]): the mark,
+/// the message for the Distro as LXMF would upload it (its Distro Address,
+/// then the part encrypted to the Distro), and LXMF's propagation stamp over
+/// mark and message, worth `cost` or more: [`PropagationTerms::asks`] of the
+/// node. Made with LXMF's stamper as it is (`reticulum_rust::lxstamper`); the
+/// search takes time that grows with the cost, so call it off the UI thread.
+pub fn distro_sync_message(message: &[u8], cost: u32) -> Result<Vec<u8>, String> {
+    if message.len() <= 16 {
+        return Err("a message for a Distro starts with its 16-byte address".to_owned());
+    }
+    let mut marked = SYNC_MARK.to_vec();
+    marked.extend_from_slice(message);
+    let transient: [u8; 32] = Sha256::digest(&marked).into();
+    match reticulum_rust::lxstamper::generate_stamp(&transient, cost, reticulum_rust::lxstamper::WORKBLOCK_EXPAND_ROUNDS_PN) {
+        (Some(stamp), _) if stamp.len() == 32 => {
+            marked.extend_from_slice(&stamp);
+            Ok(marked)
+        }
+        (Some(stamp), _) => Err(format!("the stamper made a stamp of {} bytes", stamp.len())),
+        (None, _) => Err("the stamper made no stamp".to_owned()),
+    }
+}
+
+/// What a Distro Sync message's stamp is worth, as a node checks it:
+/// `LXStamper.validate_pn_stamp(mark | message | stamp)`.
+pub fn distro_sync_worth(marked_message_and_stamp: &[u8]) -> Option<u32> {
+    let at = marked_message_and_stamp.len().checked_sub(32)?;
+    let transient: [u8; 32] = Sha256::digest(&marked_message_and_stamp[..at]).into();
+    let workblock = reticulum_rust::lxstamper::stamp_workblock(&transient, reticulum_rust::lxstamper::WORKBLOCK_EXPAND_ROUNDS_PN);
+    Some(reticulum_rust::lxstamper::stamp_value(&workblock, &marked_message_and_stamp[at..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,6 +1286,124 @@ mod tests {
         assert!(matches!(&seen[1], Some(Err(e)) if e.is(reason::NO_IDENTITY)));
         assert!(matches!(seen[2], Some(Err(NotAccepted::Unreadable(_)))));
         assert!(seen[3].is_none());
+    }
+
+    #[test]
+    fn a_wake_is_read_packed_and_opened_with_the_alias() {
+        let wake = Wake { node: a(1), message: [2; 32], channel: Some(a(3)) };
+        assert_eq!(
+            value(&wake.pack()),
+            Value::Array(vec![bin(&a(1)), bin(&[2; 32]), bin(&a(3))])
+        );
+        assert_eq!(Wake::read(&wake.pack()), Some(wake.clone()));
+        let message_wake = Wake { node: a(1), message: [2; 32], channel: None };
+        assert_eq!(Wake::read(&message_wake.pack()), Some(message_wake));
+        assert_eq!(Wake::read(&pack(&Value::Array(vec![bin(&a(1)), bin(&[2; 16]), Value::Nil]))), None, "a short hash");
+
+        // Through a bridge: encrypted to the alias's own key, no ratchet.
+        let alias = Identity::new(true);
+        let public = Identity::from_public_key(&alias.get_public_key().unwrap()).unwrap();
+        let encrypted = public.encrypt(&wake.pack()).unwrap();
+        assert_eq!(Wake::open(&alias, &encrypted), Some(wake.clone()));
+        assert_eq!(Wake::open(&Identity::new(true), &encrypted), None, "another alias cannot open it");
+
+        assert!(wake.names(&[a(9), a(1)]));
+        assert!(!wake.names(&[a(9)]));
+        let wake_address = wake_address(alias.hash.as_ref().unwrap());
+        let mut material = wake_address.to_vec();
+        material.extend_from_slice(&[2; 32]);
+        assert_eq!(wake.push_id(&wake_address).to_vec(), reticulum_rust::identity::full_hash(&material)[..16].to_vec());
+    }
+
+    #[test]
+    fn the_addresses_are_the_standards() {
+        let identity = Identity::new(true);
+        let hash = identity.hash.clone().unwrap();
+        assert_eq!(wake_address(&hash).to_vec(), Destination::hash(Some(&hash), "rfed", &["notify"]));
+        assert_eq!(bridge_address(&hash).to_vec(), Destination::hash(Some(&hash), "rfed", &["push"]));
+        assert_eq!(distro_address(&hash).to_vec(), Destination::hash(Some(&hash), "lxmf", &["delivery"]));
+        assert_eq!(propagation_address(&hash).to_vec(), Destination::hash(Some(&hash), "lxmf", &["propagation"]));
+    }
+
+    #[test]
+    fn the_old_token_removal_is_todays_map() {
+        assert_eq!(
+            value(&old_token_removal(&a(4))),
+            Value::Map(vec![(Value::from("subscriber_hash"), bin(&a(4)))])
+        );
+    }
+
+    #[test]
+    fn a_distros_announce_is_laid_out_and_signed_as_reticulum_does() {
+        let distro = Identity::new(true);
+        let address = distro_address(distro.hash.as_ref().unwrap());
+        let key = distro.get_public_key().unwrap();
+        let app_data = pack(&Value::Array(vec![Value::Nil, Value::Nil, Value::Array(vec![Value::from(0xd0)])]));
+        for ratchet in [None, Some([5u8; 32])] {
+            let announce = distro_announce_data(&distro, ratchet.as_ref(), Some(&app_data)).unwrap();
+            let r = if ratchet.is_some() { 32 } else { 0 };
+            assert_eq!(announce.len(), 64 + 10 + 10 + r + 64 + app_data.len());
+            assert_eq!(&announce[..64], &key[..]);
+            assert_eq!(announce[64..74], lxmf_delivery_name_hash());
+            let random_hash = &announce[74..84];
+            let mut time = [0u8; 8];
+            time[3..].copy_from_slice(&random_hash[5..]);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            assert!(now - u64::from_be_bytes(time) <= 2, "the time in whole seconds, 5 bytes");
+            if let Some(ratchet) = ratchet {
+                assert_eq!(announce[84..116], ratchet);
+            }
+            let signature = &announce[84 + r..148 + r];
+            assert_eq!(&announce[148 + r..], &app_data[..]);
+            let mut signed = address.to_vec();
+            signed.extend_from_slice(&announce[..84 + r]);
+            signed.extend_from_slice(&app_data);
+            assert!(distro.validate(signature, &signed), "signed as Reticulum signs an announce");
+        }
+        assert_eq!(lxmf_delivery_name_hash().to_vec(), reticulum_rust::identity::full_hash(b"lxmf.delivery")[..10].to_vec());
+    }
+
+    #[test]
+    fn a_distro_registration_is_signed_by_the_distro_over_the_devices_key() {
+        let (distro, device) = (Identity::new(true), Identity::new(true));
+        let key = device.get_public_key().unwrap();
+        let signature = distro_registration_signature(&distro, &key).unwrap();
+        assert!(distro.validate(&signature, &key));
+    }
+
+    #[test]
+    fn lxmfs_terms_are_read_from_its_announce() {
+        // LXMF 1.1.1: [legacy, timebase, state, per-transfer kB, per-sync kB, [cost, flex, peering], metadata]
+        let app_data = pack(&Value::Array(vec![
+            Value::Boolean(false),
+            Value::from(1_700_000_000u64),
+            Value::Boolean(true),
+            Value::from(256),
+            Value::from(10240),
+            Value::Array(vec![Value::from(16), Value::from(8), Value::from(18)]),
+            Value::Map(vec![]),
+        ]));
+        let terms = PropagationTerms::read(&app_data).unwrap();
+        assert_eq!(terms, PropagationTerms { cost: 16, flexibility: 8, limit: Some(256_000) });
+        assert_eq!(terms.asks(), 8);
+        assert_eq!(PropagationTerms { cost: 2, flexibility: 3, limit: None }.asks(), 0);
+        assert_eq!(PropagationTerms::read(&pack(&Value::Array(vec![Value::Boolean(false)]))), None);
+    }
+
+    #[test]
+    fn a_distro_sync_message_is_marked_and_stamped_over_mark_and_message() {
+        let mut message = a(7).to_vec();
+        message.extend_from_slice(b"the part encrypted to the Distro");
+        let data = distro_sync_message(&message, 6).unwrap();
+        assert_eq!(&data[..16], b"rfed.distro.sync");
+        assert_eq!(&data[16..16 + message.len()], &message[..]);
+        assert_eq!(data.len(), 16 + message.len() + 32);
+        assert!(distro_sync_worth(&data).unwrap() >= 6);
+        assert_eq!(value(&distro_sync(&data)), bin(&data));
+        assert!(distro_sync_message(&a(7), 0).is_err(), "no message after the address");
+        assert_eq!(split_distro_message(&message), Some((a(7), &b"the part encrypted to the Distro"[..])));
+        assert_eq!(split_distro_message(&a(7)), None);
+        assert_eq!(transient_id(&message).to_vec(), reticulum_rust::identity::full_hash(&message));
     }
 
     #[test]

@@ -24,6 +24,8 @@ The waits here are a test's bounds: each outcome is decided by its own event
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -118,6 +120,21 @@ class Child:
                     self.proc.kill()
 
 
+class Plain:
+    """A process of the run with no commands: stopped with the run."""
+
+    def __init__(self, proc):
+        self.proc = proc
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
 class Checks:
     def __init__(self):
         self.results = []
@@ -177,6 +194,96 @@ def new_identity(python, path):
     return out.stdout.strip().splitlines()[-1]
 
 
+# The Apple bridge's settings, as RFed-python's rig writes them (tests/device.py
+# RustBridge): every push written to a file and sent to no one; a key made for
+# the run, which is nobody's; the outside reached only through a port on
+# 127.0.0.1 where nothing listens.
+BRIDGE = """[reticulum]
+  share_instance = No
+  enable_transport = No
+  panic_on_interface_error = No
+
+[interfaces]
+  [[stage2]]
+    type = TCPClientInterface
+    enabled = Yes
+    target_host = 127.0.0.1
+    target_port = {port}
+
+[bridge]
+  identity_path = {folder}/identity
+  db_path = {folder}/tokens.db
+  write_pushes_to = {folder}/pushes
+
+[apns]
+  key_file = {folder}/key.p8
+  key_id = KEY0000000
+  team_id = TEAM000000
+  bundle_id = org.example.rig
+  sandbox = false
+  push_type = alert
+  alert_title = New message
+  alert_body = You have a new message waiting.
+  token_ttl = 3000
+"""
+NOWHERE = "http://127.0.0.1:9"
+
+
+def start_bridge(program, python, run, port):
+    folder = os.path.join(run, "bridge")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "bridge.conf"), "w") as f:
+        f.write(BRIDGE.format(folder=folder, port=port))
+    subprocess.run([python, "-c", "import sys\nfrom cryptography.hazmat.primitives import serialization as s\n"
+                    "from cryptography.hazmat.primitives.asymmetric import ec\n"
+                    "open(sys.argv[1], 'wb').write(ec.generate_private_key(ec.SECP256R1()).private_bytes("
+                    "s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption()))", os.path.join(folder, "key.p8")], check=True)
+    env = dict(os.environ, HTTPS_PROXY=NOWHERE, HTTP_PROXY=NOWHERE, ALL_PROXY=NOWHERE, NO_PROXY="")
+    log = open(os.path.join(run, "bridge.log"), "w", encoding="utf-8")
+    proc = subprocess.Popen([program, "--config", os.path.join(folder, "bridge.conf"), "--debug"], cwd=folder, env=env,
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, text=True)
+    return proc, folder
+
+
+def bridge_lines(run):
+    with open(os.path.join(run, "bridge.log"), encoding="utf-8", errors="replace") as f:
+        return f.read().splitlines()
+
+
+def wait_bridge_line(run, test, since=0, bound=BOUND):
+    end = time.time() + bound
+    while time.time() < end:
+        lines = bridge_lines(run)
+        for line in lines[since:]:
+            if test(line):
+                return line
+        time.sleep(0.2)
+    return None
+
+
+def pushes(folder):
+    """Every push the bridge wrote: (its id, its wake as bytes, the push as written)."""
+    out = []
+    path = os.path.join(folder, "pushes")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                push = json.loads(line)
+                rfed = json.loads(push["body"]).get("rfed", {})
+                out.append((rfed.get("id"), base64.b64decode(rfed["wake"]) if "wake" in rfed else None, push))
+    return out
+
+
+def wait_push(folder, count, bound=BOUND):
+    end = time.time() + bound
+    while time.time() < end:
+        got = pushes(folder)
+        if len(got) >= count:
+            return got[count - 1]
+        time.sleep(0.2)
+    return None
+
+
 OLD_NODE = """[reticulum]
   share_instance = No
   enable_transport = No
@@ -209,6 +316,7 @@ def main():
     p.add_argument("--rnsd", required=True)
     p.add_argument("--run", required=True, help="a new folder for the run's configs and logs")
     p.add_argument("--old-node", help="today's node (RFed-rust's rfed), for the version check")
+    p.add_argument("--bridge", help="the Apple bridge of push-new-form (apns_bridge), for stage 2's wakes")
     p.add_argument("--port", type=int, default=47410)
     a = p.parse_args()
 
@@ -415,6 +523,170 @@ def main():
         c.check("3.6", "B says /forget: [true]", r and r.get("ok"), r)
         h = B.ask("HELLO", "hello")
         c.check("3.6", "B's next hello lists no channel", h and h.get("channels") == [], h)
+
+        # ══ Stage 2 ═════════════════════════════════════════════════════════
+        CH3 = "c3" * 16
+        node_link = B.wait(lambda e: e.get("event") == "ready")["node_link"]
+
+        def two(d, command, first, second):
+            """A command that says `first`, then `second`: both, in order."""
+            since = d.mark()
+            d.proc.stdin.write(command + "\n")
+            d.proc.stdin.flush()
+            one = d.wait(lambda e: e.get("event") == first, since)
+            return one, d.wait(lambda e: e.get("event") == second, d.events.index(one) + 1 if one else since)
+
+        def close_link(d):
+            d.ask("CLOSE", "closed")
+            # Test pacing, as in stage 1: the node logs no line for the close.
+            time.sleep(1.0)
+
+        def open_link(d):
+            since = d.mark()
+            d.proc.stdin.write("OPEN 1\n")
+            d.proc.stdin.flush()
+            hello = d.wait(lambda e: e.get("event") == "hello", since)
+            d.wait(lambda e: e.get("event") == "status" and e.get("active"), since)
+            return hello
+
+        # ── §6.5 the device's own wake address ───────────────────────────────
+        alias = B.ask("ALIAS", "alias")
+        hosted = B.ask("HOST", "host")
+        c.check("6.5", "B hosts its wake address, rfed.notify under its alias",
+                alias and hosted and hosted.get("ok") and hosted.get("wake_address") == alias.get("wake_address"), (alias, hosted))
+        announced = B.ask("ANNOUNCEWAKE", "announced")
+        heard = A.ask(f"HEARD {alias['wake_address']} NOASK", "heard")
+        c.check("6.5", "B announces it, and A hears it announced without asking",
+                announced and (announced.get("on") or 0) >= 1 and heard and heard.get("ok"), (announced, heard))
+        r = B.ask(f"SUB {CH3} 1", "answer")
+        c.check("4.1", "B subscribes to a third channel with the wake flag: [true]", r and r.get("ok"), r)
+        relay, r = two(B, "NREG -", "relay", "answer")
+        c.check("6.2", "B registers a relay with no bridge under its alias: [true]", r and r.get("ok"), r)
+        B.ask("AUTO 1", "auto")
+
+        # ── §6.3 a wake straight to the device ──────────────────────────────
+        close_link(B)
+        since = B.mark()
+        post = A.ask(f"POST {CH3} wake me", "answer")
+        wake = B.wait(lambda e: e.get("event") == "wake" and e.get("via") == "packet", since)
+        c.check("6.3", "the node wakes B straight at its wake address: [its link address, the post's hash, the channel]",
+                wake and wake.get("ok") and wake.get("node") == node_link and post and wake.get("message") == post.get("post_hash")
+                and wake.get("channel") == CH3, (post, wake))
+        page = B.wait(lambda e: e.get("event") == "page" and "wake me" in (e.get("items") or []), since)
+        c.check("6.3", "woken by its node, B links, says hello and pulls the post", page, B.events[-4:])
+
+        # ── §6.4 the bridge ─────────────────────────────────────────────────
+        bridge = None
+        if a.bridge:
+            bridge_proc, bridge_folder = start_bridge(a.bridge, a.python, a.run, a.port)
+            children.append(Plain(bridge_proc))
+            line = wait_bridge_line(a.run, lambda l: "rfed.push" in l and "hash:" in l)
+            running = wait_bridge_line(a.run, lambda l: "Bridge running" in l)
+            if c.check("6.4", "the Apple bridge of push-new-form runs, writing its pushes to a file", line and running, bridge_lines(a.run)[-5:]):
+                bridge = line.split("hash:")[1].strip()[:32]
+        if bridge:
+            b = B.ask(f"BRIDGE {bridge}", "bridge")
+            c.check("6.4", "B learns the bridge's key", b and b.get("heard") is True, b)
+            t = B.ask(f"TOKEN {bridge} {'ab' * 32} sandbox", "token")
+            c.check("6.4", "B registers its token at the bridge on a link identified with its alias: [true]", t and t.get("ok"), t)
+            r = B.ask("NUNREG -", "answer")
+            c.check("6.2", "B removes its relay with no bridge: [true]", r and r.get("ok"), r)
+            relay, r = two(B, f"NREG {bridge}", "relay", "answer")
+            c.check("6.2", "B registers a relay through the bridge: [true]", r and r.get("ok"), r)
+            h = B.ask("HELLO", "hello")
+            c.check("6.2", "B's hello lists that relay: its wake address and the bridge",
+                    h and h.get("relays") == [[alias["wake_address"], bridge]], h)
+
+            close_link(B)
+            before = len(pushes(bridge_folder))
+            post = A.ask(f"POST {CH3} wake me through the bridge", "answer")
+            got = wait_push(bridge_folder, before + 1)
+            expected = (hashlib.sha256(bytes.fromhex(alias["wake_address"]) + bytes.fromhex(post["post_hash"])).hexdigest()[:32]
+                        if post and post.get("post_hash") else None)
+            c.check("6.4", "the bridge writes one push for the wake, its id the first 16 bytes of SHA-256(wake address | post hash)",
+                    got and got[0] == expected, (got and got[0], expected))
+            c.check("6.4", "Apple's push carries that id as its collapse id",
+                    got and (got[2].get("headers") or {}).get("apns-collapse-id") == expected, got and got[2].get("headers"))
+            since = B.mark()
+            wake = B.ask(f"WAKEPUSH {got[1].hex() if got and got[1] else '00'}", "wake")
+            c.check("6.3", "B opens the push's wake with its alias: [its node, the post's hash, the channel]",
+                    wake and wake.get("ok") and wake.get("node") == node_link and wake.get("message") == post.get("post_hash")
+                    and wake.get("channel") == CH3, wake)
+            page = B.wait(lambda e: e.get("event") == "page" and "wake me through the bridge" in (e.get("items") or []), since)
+            c.check("6.3", "then links, says hello and pulls the post", page, B.events[-4:])
+
+            t = B.ask(f"UNTOKEN {bridge}", "token")
+            c.check("6.4", "B removes its token at the bridge: [true]", t and t.get("ok"), t)
+            close_link(B)
+            mark, before = len(bridge_lines(a.run)), len(pushes(bridge_folder))
+            A.ask(f"POST {CH3} no token", "answer")
+            skipped = wait_bridge_line(a.run, lambda l: "skipped" in l and alias["wake_address"] in l and "no token" in l, since=mark)
+            c.check("6.4", "with no token filed, the bridge takes the wake and writes no push",
+                    skipped and len(pushes(bridge_folder)) == before, bridge_lines(a.run)[-3:])
+
+            # §11: what a moved app sends once, before its token goes in the
+            # new form. Today's registration is sent first only to set this
+            # up, as today's app filed it.
+            B.ask(f"OLDREG {bridge} {'cd' * 32}", "oldreg")
+            mark = len(bridge_lines(a.run))
+            removal = B.ask(f"OLDREMOVE {bridge}", "oldremove")
+            removed = wait_bridge_line(a.run, lambda l: "apns.unregister" in l and "removed" in l and B.address in l, since=mark)
+            c.check("11", "B's removal in today's form takes its old token, filed under its Device Address, off the bridge",
+                    removed, bridge_lines(a.run)[-3:])
+            print(f"      note: today's removal address proved the packet: {removal and removal.get('proved')}"
+                  " (James 11-24: the bridges are to prove it; not built yet)", flush=True)
+            open_link(B)
+        else:
+            print("      note: no bridge given: the bridge's checks were not run", flush=True)
+
+        # ── §5 Distros ──────────────────────────────────────────────────────
+        key = A.ask("DKEY", "distro")
+        joined = B.ask(f"DJOIN {key['key']}", "distro")
+        distro = key["address"]
+        c.check("5", "B takes the Distro's key: one Distro Address for both devices", joined and joined.get("address") == distro, joined)
+        _, ra = two(A, "DREG", "distro", "answer")
+        _, rb = two(B, "DREG", "distro", "answer")
+        c.check("5.1", "A and B register under the Distro: [true] each", ra and ra.get("ok") and rb and rb.get("ok"), (ra, rb))
+        h = A.ask("HELLO", "hello")
+        c.check("5.2", "the node holds no announce of the Distro yet", h and h.get("distros") == [[distro, False]], h)
+        r = A.ask("DANNOUNCE 0", "answer")
+        c.check("5.2", "A hands in an announce of the Distro Address, made and signed with the Distro's key: [true]", r and r.get("ok"), r)
+        heard = B.ask(f"HEARD {distro} NOASK", "heard")
+        c.check("5.2", "the node sends it on unchanged: B hears the Distro Address announced, with its app_data",
+                heard and heard.get("ok") and heard.get("app_data") == "93c0c091ccd0", heard)
+        h = A.ask("HELLO", "hello")
+        c.check("5.2", "A's next hello says the node holds the Distro's announce", h and h.get("distros") == [[distro, True]], h)
+        r = A.ask("DANNOUNCE 1", "answer")
+        c.check("5.2", "an announce with a ratchet is taken too: [true]", r and r.get("ok"), r)
+
+        sa, sb = A.mark(), B.mark()
+        dsync, r = two(A, "DSYNC sync one", "dsync", "answer")
+        c.check("5.5", "A's Distro Sync, stamped over mark and message at LXMF's cost less its flexibility, is taken: [true]",
+                dsync and r and r.get("ok") and dsync.get("worth") is not None and dsync["worth"] >= dsync["cost"], (dsync, r))
+        push = B.wait(lambda e: e.get("event") == "push" and e.get("opened") == "sync one", sb)
+        c.check("5.5", "B is pushed it on /lxmf/delivery with no mark and no stamp, and opens it with the Distro's key",
+                push and dsync and push.get("transient_id") == dsync.get("transient_id"), (push, dsync))
+        back = A.wait(lambda e: e.get("event") == "push" and e.get("opened") == "sync one", sa, bound=QUIET)
+        c.check("5.5", "A, its sender, is not handed it back", back is None, back)
+
+        if bridge:
+            B.ask(f"NUNREG {bridge}", "answer")
+        relay, r = two(B, "NREG -", "relay", "answer")
+        close_link(B)
+        since = B.mark()
+        dsync, r = two(A, "DSYNC sync two", "dsync", "answer")
+        woken = B.wait(lambda e: e.get("event") == "wake", since, bound=QUIET * 2)
+        c.check("5.5", "with B holding no link, one more Distro Sync waits for B and wakes it for nothing", r and r.get("ok") and woken is None,
+                (r, woken))
+        hello = open_link(B)
+        c.check("5.5", "B's next hello lists it waiting under the Distro", hello and [distro, 1] in (hello.get("waiting") or []), hello)
+        since = B.mark()
+        B.proc.stdin.write("DPULL\n")
+        B.proc.stdin.flush()
+        page = B.wait(lambda e: e.get("event") == "page", since)
+        c.check("5.4", "B pulls it: the message starts with the Distro Address and opens with the Distro's key",
+                page and page.get("ok") and page.get("opened") == ["sync two"] and page.get("more") is False, page)
+        print("      note: a message for the Distro from outside (LXMF propagation) is left for the propagation stage", flush=True)
 
         # ── §1 ───────────────────────────────────────────────────────────────
         took = [e.get("took") for d in (A, B) for e in d.events if e.get("took") is not None]

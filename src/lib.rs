@@ -4763,6 +4763,25 @@ impl AppLinks {
         on_answer: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
         on_failed: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
+        Self::request_once_identified(identity, app_name, aspects, path, data, None, on_answer, on_failed)
+    }
+
+    /// [`Self::request_once`], with the link identified as `identify_as`
+    /// (Reticulum's link identify) before the request goes: RFed's push
+    /// bridge files a token under the identity of the link it came on
+    /// (RFed-spec-next RFed.md §6.4). Reticulum takes in the identify before
+    /// the request sent behind it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_once_identified(
+        identity: &Identity,
+        app_name: &str,
+        aspects: &[String],
+        path: &str,
+        data: Vec<u8>,
+        identify_as: Option<Identity>,
+        on_answer: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+        on_failed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
         let destination = Destination::new_outbound(
             Some(identity.clone()),
             DestinationType::Single,
@@ -4776,7 +4795,7 @@ impl AppLinks {
         let path = path.to_string();
         std::thread::Builder::new()
             .name("app_links_request_once".into())
-            .spawn(move || match Self::run_request_once(destination, &hash, path, data) {
+            .spawn(move || match Self::run_request_once(destination, &hash, path, data, identify_as) {
                 Some(answer) => on_answer(answer),
                 None => on_failed(),
             })
@@ -4784,7 +4803,13 @@ impl AppLinks {
         Ok(())
     }
 
-    fn run_request_once(destination: Destination, hash: &[u8], path: String, data: Vec<u8>) -> Option<Vec<u8>> {
+    fn run_request_once(
+        destination: Destination,
+        hash: &[u8],
+        path: String,
+        data: Vec<u8>,
+        identify_as: Option<Identity>,
+    ) -> Option<Vec<u8>> {
         let slow_route = Self::route_speed(hash) != ROUTE_FAST;
         let turn = if slow_route {
             SLOW_ROUTE_TURNS.lock().ok().map(|mut turns| {
@@ -4868,6 +4893,12 @@ impl AppLinks {
         let failed = Arc::new(move |_: reticulum_rust::link::RequestReceipt| {
             let _ = tx.send(OnceEvent::Failed);
         });
+        if let Some(identity) = identify_as {
+            if up.identify(&identity).is_err() {
+                up.teardown();
+                return None;
+            }
+        }
         if up.request(path, data, Some(answered), Some(failed), None).is_err() {
             up.teardown();
             return None;
