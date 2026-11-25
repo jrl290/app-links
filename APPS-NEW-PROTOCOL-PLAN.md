@@ -388,7 +388,11 @@ two more the same day; the quoted words are the options he chose.
    The app sends the removal, and a missing proof is logged and acted on as an
    event. On a missing proof James answered "Yes, at next start": the removal
    goes again at the app's next start, never on a timer, and the new form
-   waits for its proof. Built in stage 4.
+   waits for its proof. Built in stage 4. On a removal not proved at that
+   second start either he answered "Yes, register anyway" (2026-11-24, after
+   stage 5): it is not sent again, and the token goes in the new form all the
+   same, so that a phone that could not reach the bridge at both starts still
+   gets pushes. Built in both apps after stage 5.
 5. **The old node's records: "Tell it once".** On the first start after the
    update, the moved app tells its old node once to forget it, with today's
    request kept for just that. Stage 4 on.
@@ -417,6 +421,9 @@ The three points raised from stage 1 are settled in the standard at
    registers in the new form only once its removal is proved (§11, item 20).
    The standard has an unproved removal sent again at the next start (item
    23), James's answer to the question of the second send. Built in stage 4.
+   After a second unproved removal the token goes in the new form anyway
+   (James, "Yes, register anyway"): the standard's line that the new form
+   waits for the proof needs that case (the standard session's file).
 
 ## 8. Where it stands
 
@@ -436,6 +443,19 @@ emulator; the Pixel 5 not yet (below).
   proved, so the app's one re-send at the next start follows (answer 4).
 - iOS 6123651 and Android: the old removal goes at two starts at most, once
   in each, and never at any other time (answer 4, "Yes, at next start").
+  After stage 5, on James's "Yes, register anyway": not proved at the second
+  start either, the token goes in the new form all the same, and the relay
+  through the bridge with it (iOS 44016ef, Android d672f35). Checked on the
+  M5 in a fresh rig (run stage5b-*), both apps: the removal sent at two
+  starts with no bridge on the network and not proved; at the second the
+  log says the token goes in the new form all the same; with the bridges
+  back the bridge holds the token and the relay through it is registered.
+  A propagated message while the Android app was stopped woke it through
+  its bridge (a push in the file); the iOS app fetched its message when it
+  next started. In that fresh rig the iOS app heard nothing from the hub at
+  its first three starts (its path requests went unanswered, though a stock
+  client had the same path from the hub in 0.6 s); its fourth start, five
+  minutes on, linked at once. Not explained; below the app.
 - Both apps, on a low data rate connection (§6.5): the first link of a start
   to the home node is judged by the round trip Reticulum measured as it came
   up (over 1 s slow), and a slow one hosts the wake address as a mesh radio
