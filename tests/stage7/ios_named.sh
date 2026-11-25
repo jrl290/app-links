@@ -42,6 +42,29 @@ check "B: the device's registration is silent" '[ -n "$ME" ] && [ "$(atB)" = 0 ]
 show
 echo "JOIN $CH" >> $RUN/P.commands; sleep 4
 
+# 1b. The notification extension and the backup (stage 8): with the app stopped and home down, a chat
+#     at B wakes the device through its relay there and the Apple bridge, whose push goes to a file;
+#     the push is handed to the simulator (simctl push), whose notification extension runs: the wake
+#     names B, and its pull goes there after an active hello, which it records in the app group.
+#     Home started again, the app takes that record at its start and, after home's run, makes B
+#     silent again and pulls what waited there. What a simulator cannot show: APNs itself, and the
+#     extension's budget and scheduling on a device.
+stop
+zsh s7.sh home-stop; sleep 3
+PUSHES=s4w/bridge/pushes; n0=$(wc -l < $PUSHES 2>/dev/null | tr -d ' '); n0=${n0:-0}
+echo "PROPAGATE $ME ios-wake-via-backup" > $RUN/peer/commands
+check "B woke the device through the Apple bridge (a push in the file)" 'waitfor "[ \$(wc -l < $PUSHES | tr -d \" \") -gt $n0 ]" 120'
+$PY -c "import json,sys; p=json.loads(open(sys.argv[1]).readlines()[-1]); open(sys.argv[2],'w').write(p['body'])" $PUSHES $RUN/ios-wake.json
+xcrun simctl push $SIM $APP $RUN/ios-wake.json > /dev/null 2>&1
+check "the extension's active hello at B: the device's registration is active" 'waitfor "[ \"\$(atB)\" = 1 ]" 60'
+xcrun simctl spawn $SIM log show --last 2m --style compact --predicate 'process == "NotificationService"' 2>/dev/null | grep -E "\[NSE" | cut -c1-200 | tail -5 | sed 's/^/    /'
+zsh s7.sh home-start; sleep 6
+launch
+check "the app took the extension's activation" 'waitfor "logged \"the notification extension activated the backup ${B:0:8}\"" 120'
+check "back home: what waited at B pulled, B silent again" 'waitfor "logged \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
+check "B: the device's registration is silent again" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
+show
+
 # 2. Home stopped; a post (P, at B) and a chat (the stock LXMF peer, at B) meanwhile.
 zsh s7.sh home-stop; sleep 3
 echo "POST $CH ios-while-home-down" >> $RUN/P.commands
