@@ -14,7 +14,7 @@ a() { $SDK/platform-tools/adb -s $D "$@" < /dev/null; }
 pass=0; fail=0
 check() { if eval "$2"; then echo "$(date +%T) PASS $1"; pass=$((pass+1)); else echo "$(date +%T) FAIL $1"; fail=$((fail+1)); fi; }
 waitfor() { local end=$((SECONDS+$2)); until eval "$1" || [ $SECONDS -ge $end ]; do sleep 2; done; eval "$1"; }
-mark() { MARK=$(date +%H:%M:%S); }
+mark() { MARK=$(a shell date +%H:%M:%S | tr -d '\r'); }   # the device's clock: its log's times are its own
 logged() { awk -v t="$MARK" '$2 >= t' $L | grep -qE "$1"; }        # in the app's log since the last mark
 show() { awk -v t="$MARK" '$2 >= t' $L | grep -E "RfedBackup|RfedHello|onMessageReceived|Channel post stored" | cut -c1-200 | sed 's/^/    /'; }
 start() { a shell am force-stop $PKG; sleep 1; W=~/Offline/apps-new-protocol/s5-android DEVICE=$D LOG=$L zsh ~/Offline/Reticulum/RFed-python/tests/apps/android.sh start > /dev/null 2>&1; }
