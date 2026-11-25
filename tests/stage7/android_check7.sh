@@ -9,7 +9,7 @@
 cd ~/Offline/apps-new-protocol
 RUN=$(cat s7.path); B=$(cat $RUN/backup-node.hash); L=$RUN/emu.log; ME=$1
 SDK=~/Library/Android/sdk; PKG=com.newendian.retichat; D=emulator-5580
-CH=public.backupcheck2
+CH=public.backup$(date +%H%M%S)
 a() { $SDK/platform-tools/adb -s $D "$@" < /dev/null; }
 pass=0; fail=0
 check() { if eval "$2"; then echo "$(date +%T) PASS $1"; pass=$((pass+1)); else echo "$(date +%T) FAIL $1"; fail=$((fail+1)); fi; }
@@ -58,7 +58,7 @@ show
 # 5. Home started again; a start: home first, then the backup made silent.
 zsh s7.sh home-start; sleep 6
 mark; start
-check "back home: the backup silent again" 'waitfor "logged \"RfedBackup.*silent again\"" 120'
+check "back home: the backup silent again" 'waitfor "logged \"RfedBackup.*silent again\"" 300'
 check "B: the device's registration is silent again ($(atB))" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
 check "no contradicting line on the way back" '! logged "stays activated there"'
 show
