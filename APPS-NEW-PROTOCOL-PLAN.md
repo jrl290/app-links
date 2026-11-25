@@ -223,8 +223,9 @@ says where the clients keep what and which events drive it. No timer, no
 retry: each step follows an event, and a step that fails waits for the next
 event.
 
-- Kept across restarts: backup on or off (on by default); the user's
-  backup node, if one was chosen; the automatic choice, once made; whether
+- Kept across restarts: backup on or off (on by default); on the phones,
+  "Automatic backup node" on or off (on by default); the user's backup node,
+  if one was chosen; the automatic choice, once made; whether
   the backup is activated; when the device last heard from its home node
   (the last answer or push on its link there); and what was last brought to
   the backup (its lists and the time of that hello).
@@ -234,7 +235,22 @@ event.
   run whose announce says `backup`, other than home, the fewest hops, then
   the first heard. With none heard yet, the first such announce is the event
   that makes it. It is kept until the user changes it, or until the node
-  answers `no_backup`.
+  answers `no_backup`. That is the web's way. The phones hear no announce they
+  did not ask for, so they ask home (2026-11-25, below).
+- The phones (James, 2026-11-25: "Have the phone query the RFed node for a
+  backup node. It gets set on the phone automatically. User gets a setting
+  that enables automatic backup node"). With "Automatic backup node" on (the
+  default), the backup is the node home names: the phone asks `/backup` at
+  home after each hello home accepts, after Settings change, and after the
+  backup answered `no_backup`, while no node is named (and, on iOS, while the
+  backup does not serve). The answer names a link address. The node is taken
+  once Reticulum holds its announce, at once or from the path response that
+  app-links' `backup_named` asks for, when it is of version 3, takes backups,
+  is not home and did not answer `no_backup` in this run. It is kept until
+  backup or automatic is switched off, it becomes home, or it answers
+  `no_backup`. With automatic off, the backup is the node the user enters, or
+  none. `/backup` (data nil, answer `[true, bin(16) link address or nil]`) is
+  proposed to the standard's keeper and not yet in RFed.md or RFed-python.
 - In step: after the run that follows a hello at home, and after any change
   to the device's own registrations (a channel joined or left, the Distro
   registered or removed, a relay added or taken off), when the lists differ
@@ -268,10 +284,12 @@ event.
   change of home sends `/forget` without the pull; the pull is added. When
   the identity is removed: `/forget` at home and at the backup, and
   `/unregister` at each bridge.
-- Settings, on the three: under the RFed node, a Backup node switch (on),
-  and a Backup RFed node field. Empty means automatic, shown with the node
-  chosen; a 32-hex entry is the user's choice. A line says which node is in
-  use while the backup is activated.
+- Settings, on the three: under the RFed node, a Backup node switch (on).
+  On the web, a Backup RFed node field: empty means automatic, shown with the
+  node chosen; a 32-hex entry is the user's choice. On the phones, an
+  "Automatic backup node" switch (on), which shows the node home named; off,
+  the field (empty: no backup node). A line says which node is in use while
+  the backup is activated.
 
 ### §8 LXMF propagation
 
@@ -481,6 +499,27 @@ The three points raised from stage 1 are settled in the standard at
    waits for the proof needs that case (the standard session's file).
 
 ## 8. Where it stands
+
+**The phones ask home for the backup node, 2026-11-25 morning** (app-links
+92bbc53; Android 0eb7985; iOS 0b9bdd6). James's answer to "Should the phones
+hear RFed nodes' announces, so they can pick a backup themselves?" was: "Have
+the phone query the RFed node for a backup node. It gets set on the phone
+automatically. User gets a setting that enables automatic backup node". Built
+as §7 now says. The node side is the standard's: a brief went to its keeper
+(the notes folder, `backup-from-home-brief-2026-11-25.md`), proposing
+`/backup` with data nil and the answer `[true, bin(16) link address or nil]`,
+the node naming the nearest of its peers whose announce says version 3 and
+backup.
+- Checked: app-links 124 tests (two new: the request and its answer;
+  `backup_named` with the announce held, another address of the same
+  identity, and nothing held); Android's 935 unit tests; iOS's backup tests
+  (the core against a fake: home asked after its hello, the node taken at
+  once or from its path response, one of another version, one that takes no
+  backups, home itself, none named, a refusal, backup or automatic off, the
+  user's choice, no_backup); the JNI and FFI crates type-check.
+- Not checked: on the M5, since the node does not answer `/backup` yet; the
+  phones' settings screens. The web still picks from announces, as §7.3 says
+  today; it moves to asking home if the standard says so.
 
 **Stage 7, backup, 2026-11-25 early** (app-links a889426, the design in §7
 above; Retichat-js 574aabd; Retichat-android a96bf57, 74ae138, 4dad802,
