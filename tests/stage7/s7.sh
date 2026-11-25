@@ -3,6 +3,7 @@
 #   s7.sh start        stage 4's rig (the hub, the home node A = the new node 555b6730, today's node, both
 #                      test bridges, pushes to files), a second new node B that takes backups and lists A as
 #                      its peer, and the stock LXMF peer and the scripted device, both at B
+#   s7.sh web-start <web folder>   for the web client: the private PHP node, its gateway, the client served
 #   s7.sh home-stop    stop A
 #   s7.sh home-start   start A again, with its own settings and store
 #   s7.sh stop         all of it
@@ -39,6 +40,22 @@ start)
   grep -m1 "is up" $RUN/backup-node.log
   echo "run: $RUN"
   ;;
+web-start)
+  # For the web client: stage 6's private PHP node (new each run) and its gateway rnsd, and the client
+  # served on 127.0.0.1:8091 with config.json naming the PHP node and A (s6.sh's setup, see its header).
+  RUN=$(cat s7.path); WEB=$2; S=$PWD/s6; PHP=/opt/homebrew/bin/php; RNSD=~/Offline/Reticulum/.venv/bin/rnsd
+  [ -f "$WEB/index.html" ] || { echo "usage: s7.sh web-start <folder with index.html>"; exit 2; }
+  rm -f $S/php/node.sqlite*; (cd $S/php/src && $PHP index.php initialize > $RUN/php-init.log 2>&1); echo "php initialize: exit $?"
+  (cd $S/php/src && nohup $PHP -S 127.0.0.1:8090 index.php > $RUN/php.log 2>&1 < /dev/null & echo $! > $RUN/php.pid)
+  printf '[reticulum]\n  enable_transport = Yes\n  share_instance = No\n  panic_on_interface_error = No\n  discover_interfaces = No\n  respond_to_probes = No\n[logging]\n  loglevel = 4\n[interfaces]\n  [[hub]]\n    type = TCPClientInterface\n    enabled = Yes\n    target_host = 127.0.0.1\n    target_port = %s\n  [[PHP node]]\n    type = PostInterface\n    enabled = Yes\n    name = PHP node\n    node_url = http://127.0.0.1:8090\n    mode = gateway\n    bitrate = 100000000\n    mtu = 500\n' $PORT > $S/gw/config
+  (nohup $RNSD --config $S/gw > $RUN/gateway.log 2>&1 < /dev/null & echo $! > $RUN/gateway.pid)
+  rm -rf $S/web; mkdir -p $S/web; rsync -a --exclude node_modules --exclude '*.test.mjs' "$WEB"/ $S/web/
+  printf '{\n  "exchangeUrl": "http://127.0.0.1:8090",\n  "rfedNodeHash": "%s"\n}\n' $A > $S/web/config.json
+  (nohup $PY -m http.server 8091 --bind 127.0.0.1 --directory $S/web > $RUN/web.log 2>&1 < /dev/null & echo $! > $RUN/web.pid)
+  sleep 4
+  for p in php gateway web; do printf '%-8s pid %s %s\n' $p $(cat $RUN/$p.pid) $(alive $RUN/$p.pid); done
+  /usr/bin/curl -s -m 3 -o /dev/null -w "php node /health: HTTP %{http_code}\n" http://127.0.0.1:8090/health
+  ;;
 home-stop)
   RUN=$(cat s7.path); kill $(cat $RUN/new-node.pid) && echo "stopped the home node A at $(date +%T)"
   ;;
@@ -51,7 +68,7 @@ stop)
   RUN=$(cat s7.path)
   echo QUIT >> $RUN/device/commands 2>/dev/null; echo QUIT > $RUN/peer/commands 2>/dev/null & sleep 2
   pkill -f "tail -f $RUN/device/commands"; pkill -f "examples/rfed_device $RUN"
-  for p in peer device backup-node; do [ -f $RUN/$p.pid ] && kill $(cat $RUN/$p.pid) 2>/dev/null && echo "stopped $p"; done
+  for p in peer device backup-node web gateway php; do [ -f $RUN/$p.pid ] && kill $(cat $RUN/$p.pid) 2>/dev/null && echo "stopped $p"; done
   zsh s4w/Retichat-ios/tests/stage4/rig.sh stop $RUN
   ;;
 *) sed -n 2,11p $0 ;;
