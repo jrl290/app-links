@@ -7,7 +7,7 @@
 # kept (the node home named, what was brought there) is removed first, since B's store is new each run.
 # Home A names B, its one peer that takes backup. What arrived
 # is read from the app's own store (its App Group's default.store), the device's registration at B
-# from B's store. The wake goes through the notification extension (simctl push), at 3b and 4b.
+# from B's store. The wake's push is written to a file (3b); the extension's record, as 4b says.
 # The waits are bounds of this check, not of the app.
 cd ~/Offline/apps-new-protocol
 RUN=$(cat s7.path); B=$(cat $RUN/backup-node.hash)
@@ -84,20 +84,21 @@ check "back home: the backup silent again" 'waitfor "cat $RUN/ios-*.log | grep -
 check "B: the device's registration is silent again" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
 show
 
-# 4b. The notification extension and the backup (stage 8): the push kept at 3b reaches the device only
-#     now, after the app made B silent (as APNs may hand over a push late). The extension runs (simctl
-#     push): the wake names B, so its pull goes there after an active hello, which makes the
-#     registration active again behind the app, and which it records in the app group. The app takes
-#     that record at its next start and, home answering, makes B silent again. What a simulator cannot
-#     show: APNs itself, and the extension's budget and scheduling on a device.
+# 4b. The notification extension and the backup (stage 8). What a simulator cannot show: the extension
+#     itself. A push handed over with simctl push is posted as a notification and starts no service
+#     extension (the simulator's log: the request added and shown, nothing more), and APNs itself is not
+#     used here; so the extension's pull, its active hello at the backup a wake names, and its writing of
+#     the record are not run, nor its budget and scheduling on a device. The app's side is: the record
+#     written into the app group as the extension writes it (PendingNotification.writeBackupActivated: the
+#     backup's rfed.link), the app takes it at its start, once, and with home answering runs the way back.
 stop
-xcrun simctl push $SIM $APP $RUN/ios-wake.json > /dev/null 2>&1
-check "the extension's active hello at B: the device's registration is active again" 'waitfor "[ \"\$(atB)\" = 1 ]" 60'
-xcrun simctl spawn $SIM log show --last 2m --style compact --predicate 'process == "NotificationService"' 2>/dev/null | grep -E "\[NSE" | cut -c1-200 | tail -5 | sed 's/^/    /'
+B_LINK=$($PY -c "import RNS,sys; print(RNS.Destination.hash(bytes.fromhex(sys.argv[1]),'rfed','link').hex())" $B)
+printf '%s' $B_LINK > "$GROUP/rfed_backup_activated.txt"
 launch
-check "the app took the extension's activation" 'waitfor "logged \"the notification extension activated the backup ${B:0:8}\"" 120'
-check "back home: B silent again after the extension's hello" 'waitfor "logged \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
-check "B: the device's registration is silent again" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
+check "the app took the extension's record" 'waitfor "logged \"the notification extension activated the backup ${B:0:8}\"" 120'
+check "the record taken once (gone from the app group)" 'waitfor "[ ! -e \"$GROUP/rfed_backup_activated.txt\" ]" 10'
+check "home answering, the way back after the record: B silent" 'waitfor "logged \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
+check "B: the device's registration is silent" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
 show
 
 # 5. After: a post at B reaches the app through home (node peer sync B to A).
