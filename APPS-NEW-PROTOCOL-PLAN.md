@@ -493,6 +493,29 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**The web's lost close, fixed, 2026-11-25** (web 628c513, on James's word
+after stage 8: "send the queue first"). `PostInterface.disconnect()` lets the
+exchange in flight land, sends what is queued in a last exchange, and says
+goodbye only after it, because an exchange that lands after a goodbye marks
+the interface online again at the PHP node. Its `lastSend` settles once that
+has ended, and `reconnect()` and the tab takeover wait for it: the next
+session of the identity registers after it, since a newer registration
+supersedes the token and the PHP node would refuse the last exchange. A
+`check()` while it runs ends a hung exchange, as it does while running, and
+the next carries the queue; a failure ends it, and what is left is said in
+the log. An exchange answered after `disconnect()` counts only with a 200
+and a JSON body (before, any answer passed). Five new tests, each failing on
+the code before; `npm test` on the M1 1497 passed, none failed (26 skipped:
+the boot gates); on the M5 stage 6 46 of 46 (`stage6-145057`) and stage
+7's web check 25 of 25 (`stage7-145305`): B held no record of W half a
+second after `/forget`, where it had held it about ten minutes; `npm run
+test:full` 1522 passed, none failed (one skipped, as before: it needs the
+repository's history). The phones' stage 7 checks were not run again (the
+change is the web's alone). One cost: if the exchange in flight at a
+reconnect or a takeover never answers and the page sees no network change,
+the next registration waits until the browser fails that request; before,
+it went at once and the close was lost.
+
 **Stage 8, what goes is deleted, 2026-11-25** (Android 66f422e, a5ca0c7;
 iOS 685e7fa, 042c141, 7ddf58e; web 27208a1, 0291f9d; app-links tests bb486b6,
 798e202, df931f0, cf6f54b, 8e4d071, fa39d1e, 84cb59e, 56ab10e). §3's list, deleted from the
@@ -595,9 +618,8 @@ checks run again.
     (`lib/rns/interfaces/post_interface.js` `disconnect()` lets an exchange
     in flight land and sends nothing queued). B dropped the link at its own
     timeout, about ten minutes later. Today's web loses queued closes at every
-    reconnect the same way. Not fixed here (Reticulum-post's transport, not
-    the move): reconnect only when a connection setting changed, or have the
-    interface send what is queued before it stops. The phones close the link
+    reconnect the same way. Fixed after stage 8 by having the interface send
+    what is queued before it stops (web 628c513, the entry above). The phones close the link
     after `/forget` at once (iOS `ops.close`, Android `RfedLink.drop`); not
     run on a device.
 - Found by the re-runs and fixed (tests only):
@@ -645,7 +667,7 @@ checks run again.
   - The side-by-side runs beside today's apps (stage 4's iOS 1.36 (37), stage
     5's beside today's Android): not run again.
   - On a phone: the backup switched off (`/forget`, then the link closed; on
-    the web `/forget` was answered and the close lost, above), the Settings screens for the backup, switching
+    the web the close reaches B since 628c513, above), the Settings screens for the backup, switching
     automatic off and on, a home change asking the new home, `no_backup` from
     a named node (unit tests cover them); the old-node notice on screen (its
     log line only); the slow-route paths and the own wake address with a mesh
