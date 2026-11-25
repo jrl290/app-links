@@ -482,6 +482,80 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Stage 7, backup, 2026-11-25 early** (app-links a889426, the design in §7
+above; Retichat-js 574aabd; Retichat-android a96bf57, 74ae138, 4dad802,
+ca1c19b; Retichat-ios 6529109; app-links tests/stage7). Checked on the M5
+with two new nodes, home A and a backup B that lists A as its peer, with home
+stopped and started again.
+
+- app-links a889426: `on_node_heard`, each node's link announce with its
+  version, its backup flag and its hops, for the automatic choice.
+- Built in each client as §7 says: the choice, keeping the backup in step
+  with a silent hello, the switch over with `since`, the backup serving while
+  activated (posts, Distro Sync, registrations, LXMF), the way back, wakes
+  naming the backup, giving up a node (a hello, a pull, `/forget`), and the
+  settings (a Backup node switch, a Backup RFed node field, a line while the
+  backup serves). Three agents built them, one a client; I reviewed each and
+  ran its tests (web 1495 and the boot gates 50 of 50; Android 935; iOS 72
+  of 72 and a typecheck against the iOS SDK).
+- Found on the M5 and fixed:
+  - the way back raced an active hello at the backup: at a start the app
+    linked the backup with an active hello while it linked home, the
+    backup took both hellos in one second, and its store kept the device
+    active while the app recorded it silent. Now a start, and a wake not
+    naming the backup, link home first; the way back closes the backup's
+    link, says the silent hello on a fresh one, and records it only once
+    accepted (Android 74ae138; iOS had the same, fixed in 6529109);
+  - LXMF held at the backup was fetched before the carrier was set there,
+    and never again: the fetch is owed and goes when the carrier is set
+    (Android 74ae138; iOS the same);
+  - a wake naming the backup waited behind the start's attempt at home and
+    ended at its 25 s budget without collecting: it collects at the backup
+    first (Android 4dad802);
+  - home's announce was dropped with every other (drop_announces), so with
+    home back the app stayed on the backup until its next start or wake:
+    home's and the backup's link addresses go on Transport's watchlist
+    (Android ca1c19b; iOS had it);
+  - iOS said hello again at an old home after its `/forget`; it now moves
+    the channels to the new home first, as Android and the web do.
+- Checks, all passing on the last run of each:
+  - the web (`web_check7.mjs`, 22 steps): B chosen automatically (its
+    announce reached the page through the PHP node), brought in step
+    silently; home stopped, a post and a chat at B kept and not sent; a new
+    start: over to B (`since` 47 s), B active in its store, the post and the
+    chat from B; W's post through B reached the other browser device; home
+    started: back on home's announce, B silent in its store; a post at B
+    reached W through home; backup switched off: a hello, a pull and
+    `/forget` at B, nothing of W left registered there;
+  - Android on the emulator (`android_check7.sh`, 14 steps): the same, with
+    the backup given in its settings; a wake through B's relay and the FCM
+    bridge's file collected at B within 3 s;
+  - iOS on the simulator (`ios_check7.sh`, 10 steps): the same up to the
+    wake, with the backup given as a launch argument and what arrived read
+    from the app's store.
+- For James: a phone hears no announce it did not ask for
+  (drop_announces), so it can never choose a backup by itself; the checks
+  gave the phones B. Letting the link announces of RFed nodes through takes
+  a change in Reticulum-rust's drop of announces (it passes watched
+  addresses only); otherwise phones use only the user's choice.
+- For the standard (the standard session's file): RFed-python's `/forget`
+  ends the channels, Distros and relays and keeps the device's own row (its
+  hello and active flag) until it expires, where §7.1 says that afterwards
+  the node "knows nothing of the device".
+- The web departs from the plan's order in one place: a page that starts
+  with the backup activated uses the backup at once and links home again
+  beside it (on home's announce, a page resume or the exchange's return),
+  rather than waiting out a failed attempt at home first; home is still
+  tried at each start, since its path request brings its announce.
+- Not built: `/forget` at both nodes when the identity is removed, on the
+  phones, which have no way to remove their identity. Open: the iOS
+  notification extension says its own active hello at a backup a wake
+  names, which the app's record does not know of until its next wake there.
+- Not checked: the automatic choice on the phones (above); the wake on iOS
+  (it goes through the notification extension: no device); the phones'
+  settings screens (the backup was given by preference or launch argument);
+  giving up a node on the phones (checked on the web).
+
 **Stage 6, the web, 2026-11-24 night** (Retichat-js ea18f27, 19660f4; app-links
 tests/stage6). Checked in headless Chromium on the M5 against the new node,
 through a private PHP node and its gateway rnsd, everything on 127.0.0.1;
