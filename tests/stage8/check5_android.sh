@@ -5,13 +5,16 @@
 # 555b6730, today's node b084e8dc, both test bridges, their pushes to files), with the stock LXMF peer
 # and the scripted device of app-links (examples/rfed_device), both at A.
 #   check5_android.sh        starts the rig, runs the checks, stops the rig
+# On another device, such as the Pixel 5 that phone.sh has backed up and pointed (phone.sh before; APK=...
+# phone.sh point 555b6730... 47305; this; phone.sh back):
+#   DEV=<serial> W5=<phone.sh's folder> APPADDR=<the app's LXMF address> check5_android.sh
 # Not here: the side-by-side run beside today's iOS app (posts and chats crossing today's node).
 # The waits are bounds of this check, not of the app.
 cd ~/Offline/apps-new-protocol
-PY=~/Offline/Reticulum/.venv/bin/python; SDK=~/Library/Android/sdk; DEV=emulator-5580; PKG=com.newendian.retichat
+PY=~/Offline/Reticulum/.venv/bin/python; SDK=~/Library/Android/sdk; DEV=${DEV:-emulator-5580}; PKG=com.newendian.retichat
 A=555b67301ca172f552768afb8c854654; OLD=b084e8dc090e0d5a05b0ee3262983253
-APPADDR=d4db273983fb4935ef93dfdd0da61572; PEER=02443728cb651c15bfbb70b66f747c3c
-W5=$PWD/s5-android; L=$W5/logs/android-app.log; APPS=~/Offline/Reticulum/RFed-python/tests/apps
+APPADDR=${APPADDR:-d4db273983fb4935ef93dfdd0da61572}; PEER=02443728cb651c15bfbb70b66f747c3c
+W5=${W5:-$PWD/s5-android}; mkdir -p $W5/logs; L=$W5/logs/android-app.log; APPS=~/Offline/Reticulum/RFed-python/tests/apps
 a() { $SDK/platform-tools/adb -s $DEV "$@" < /dev/null; }
 pass=0; fail=0
 check() { if eval "$2"; then echo "$(date +%T) PASS $1"; pass=$((pass+1)); else echo "$(date +%T) FAIL $1"; fail=$((fail+1)); fi; }
