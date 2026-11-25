@@ -1,0 +1,58 @@
+#!/bin/zsh
+# Stage 7 of app-links APPS-NEW-PROTOCOL-PLAN.md: backup, with two new nodes on the M5.
+#   s7.sh start        stage 4's rig (the hub, the home node A = the new node 555b6730, today's node, both
+#                      test bridges, pushes to files), a second new node B that takes backups and lists A as
+#                      its peer, and the stock LXMF peer and the scripted device, both at B
+#   s7.sh home-stop    stop A
+#   s7.sh home-start   start A again, with its own settings and store
+#   s7.sh stop         all of it
+# Everything on 127.0.0.1; the bridges reach out only through a port where nothing listens (rig.sh).
+# Run from the M5's ~/Offline/apps-new-protocol, this file at s7.sh; B's identity is made once, kept in
+# s4w/ids/backup-node.
+cd ~/Offline/apps-new-protocol
+PY=~/Offline/Reticulum/.venv/bin/python; RFED_PY=~/Offline/Reticulum/RFed-python; PORT=47305
+A=555b67301ca172f552768afb8c854654
+IDS=$PWD/s4w/ids
+alive() { kill -0 $(cat $1) 2>/dev/null && echo runs || echo GONE; }
+case $1 in
+start)
+  RUN=$PWD/runs/stage7-$(date +%H%M%S); echo $RUN > s7.path
+  zsh s4w/Retichat-ios/tests/stage4/rig.sh start $RUN $IDS/new-node $IDS/old-node
+  [ -f $IDS/backup-node ] || $PY -c "import RNS,sys; RNS.Identity().to_file(sys.argv[1])" $IDS/backup-node
+  B=$($PY -c "import RNS,sys; print(RNS.Identity.from_file(sys.argv[1]).hash.hex())" $IDS/backup-node)
+  A_LINK=$($PY -c "import RNS,sys; print(RNS.Destination.hash(bytes.fromhex(sys.argv[1]),'rfed','link').hex())" $A)
+  echo $B > $RUN/backup-node.hash
+  mkdir -p $RUN/backup-node/rns; cp $IDS/backup-node $RUN/backup-node/identity
+  printf '[reticulum]\n  enable_transport = No\n  share_instance = No\n  panic_on_interface_error = No\n  discover_interfaces = No\n  respond_to_probes = No\n[logging]\n  loglevel = 6\n[interfaces]\n  [[hub]]\n    type = TCPClientInterface\n    enabled = Yes\n    target_host = 127.0.0.1\n    target_port = %s\n' $PORT > $RUN/backup-node/rns/config
+  printf '[node]\nname = backup-node\n\n[peering]\nstatic_peers = %s\nfrom_static_only = no\n' $A_LINK > $RUN/backup-node/config
+  (cd $RFED_PY && nohup $PY -u -m rfed --config $RUN/backup-node --rnsconfig $RUN/backup-node/rns > $RUN/backup-node.log 2>&1 < /dev/null & echo $! > $RUN/backup-node.pid)
+  # The stock LXMF peer and the scripted device, both at B: what reaches B while A is down.
+  mkdir -p $RUN/peer; cp runs/stage5-173611/peer/identity $RUN/peer/identity
+  (nohup $PY -u s4w/Retichat-ios/tests/stage4/lxmf_peer.py $RUN/peer $PORT $B > $RUN/peer.log 2>&1 < /dev/null & echo $! > $RUN/peer.pid)
+  D=$RUN/device; mkdir -p $D/state $D/rns; touch $D/commands
+  cp runs/stage5-173611/device/state/identity $D/state/identity
+  cp $RUN/backup-node/rns/config $D/rns/config; sed -i '' 's/loglevel = 6/loglevel = 4/' $D/rns/config
+  (nohup sh -c "tail -f $D/commands | $PWD/s4w/app-links/target/release/examples/rfed_device $D/rns $D/state $B" > $RUN/device.log 2>&1 < /dev/null & echo $! > $RUN/device.pid)
+  sleep 6
+  for p in backup-node peer device; do printf '%-11s pid %s %s\n' $p $(cat $RUN/$p.pid) $(alive $RUN/$p.pid); done
+  echo "home A $A (link $A_LINK); backup B $B"
+  grep -m1 "is up" $RUN/backup-node.log
+  echo "run: $RUN"
+  ;;
+home-stop)
+  RUN=$(cat s7.path); kill $(cat $RUN/new-node.pid) && echo "stopped the home node A at $(date +%T)"
+  ;;
+home-start)
+  RUN=$(cat s7.path)
+  (cd $RFED_PY && nohup $PY -u -m rfed --config $RUN/new-node --rnsconfig $RUN/new-node/rns >> $RUN/new-node.log 2>&1 < /dev/null & echo $! > $RUN/new-node.pid)
+  sleep 4; echo "the home node A: pid $(cat $RUN/new-node.pid) $(alive $RUN/new-node.pid), started at $(date +%T)"
+  ;;
+stop)
+  RUN=$(cat s7.path)
+  echo QUIT >> $RUN/device/commands 2>/dev/null; echo QUIT > $RUN/peer/commands 2>/dev/null & sleep 2
+  pkill -f "tail -f $RUN/device/commands"; pkill -f "examples/rfed_device $RUN"
+  for p in peer device backup-node; do [ -f $RUN/$p.pid ] && kill $(cat $RUN/$p.pid) 2>/dev/null && echo "stopped $p"; done
+  zsh s4w/Retichat-ios/tests/stage4/rig.sh stop $RUN
+  ;;
+*) sed -n 2,11p $0 ;;
+esac
