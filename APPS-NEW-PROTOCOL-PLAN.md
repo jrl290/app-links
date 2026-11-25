@@ -493,6 +493,167 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Stage 8, what goes is deleted, 2026-11-25** (Android 66f422e, a5ca0c7;
+iOS 685e7fa, 042c141, 7ddf58e; web 27208a1, 0291f9d; app-links tests bb486b6,
+798e202, df931f0, cf6f54b, 8e4d071, fa39d1e, 84cb59e, 56ab10e). §3's list, deleted from the
+three clients; the overlap in LXMF-rust listed, nothing moved; every stage's
+checks run again.
+
+- Deleted, by client:
+  - Android 66f422e: DistroFirst.kt, HeldLinkRegistrations.kt; the device's
+    old inbox (`rfed.delivery`) and the wake relay hosted under its identity
+    (`rfed.notify`), in RetichatBridge and retichat-jni; the channel stream and
+    the old pull; DistroCodec's old readers; the old Distro payloads
+    (`/rfed/distro/list`, register, announce); ConnectionStateManager's
+    `rfedRouteIsSlow`, `rfedReachableNow`, `waitForRfedReachable`; the
+    reconnects for the bridges' old addresses (the old removal goes as one
+    packet). 1038 lines.
+  - iOS 042c141: the same in Swift and retichat-ffi (`retichat_rfed_delivery_*`,
+    `retichat_notify_relay_*`, the extension's old link request and decoder,
+    `HeldLinkRegistrations`, `apns.register`/`apns.relay` with their plist
+    keys, the old signed Distro payloads, the old post stamp).
+  - Web 27208a1, 0291f9d: the Distro Sync proof of lib/distro_sync.js (only
+    `sealForSync` is left), the old per-aspect addresses of
+    lib/rns/rfed_channel.js, `ChannelStore.stampCost` with Channel Info's Stamp
+    Cost row (it read a value nothing sets), the `aspects` parameter of the
+    RFed link helpers; the two browser page tests brought to the standard's
+    forms (`/channel/publish`'s `[channel, post, stamp]`, `/distro/sync`).
+  - The Distro Sync proof as an upload's third element, in both phones
+    (a5ca0c7, 7ddf58e), found in the last pass: without the RFed link
+    the outbox still put the claim on an upload to the RFed node's own
+    `lxmf.propagation`, and the new node's stock LXMF drops an envelope that is
+    not two elements while the transfer is proved, so the entry would have been
+    taken as delivered and lost. It could happen only before the node's
+    announce was heard. Every upload without the RFed link is now LXMF's two
+    elements; with it, a sealed entry is `/distro/sync` as before. Kept: the
+    signature the seal makes, stored with an owed entry (a column of the
+    outbox's table on both phones) and read by nothing now; dropping it is a
+    schema change, left for when the store changes anyway.
+- The overlap in LXMF-rust (the branch's a2bbad3), for moving out; nothing moved:
+  - `distro.rs`, all of it RFed's: the Distro message and its receipt; the
+    custom types and `DISTRO_MARKERS`; `delivery_hash`; the seal
+    (`seal_for_sync`, `sync_transient_id`, `Sealed`); `propagation_payload`
+    and `sealed_upload` (with the claim `None` now); `unwrap_blob`; the group
+    sync (`GroupSync`, `set_group_sync_fields`, `read_group_sync`); the old
+    Distro Sync proof (`sync_signed_bytes`, `SyncClaim`, `decode_sync_extension`,
+    `verify_sync_claim`), which today's node (RFed-rust) still reads.
+    - The phones' bindings call `delivery_hash`, `seal_for_sync`,
+      `sync_transient_id`, `distro_announce_app_data`, `propagation_payload`,
+      `sealed_upload`, `unwrap_blob`, `set_group_sync_fields`, and
+      `sync_signed_bytes` only where a message received direct is signed for
+      the stored column above.
+    - No caller outside LXMF-rust: `register_payload`, `list_payload`,
+      `announce_payload` (the old Distro payloads), `read_group_sync`.
+  - `lxmf.rs`: `SF_RFED_DISTRO`, `distro_from_app_data`, `peer_is_distro`
+    (a Distro's announce flag); `lxm_router.rs` routes a message to a Distro
+    address PROPAGATED on that flag (line 2176).
+  - `name_ledger.rs`: no name on a message to one's own devices, recognised by
+    `DISTRO_MARKERS`.
+  - `channel.rs`: the channel post inside RFed's channel envelope, used by
+    both bindings.
+  - `handlers.rs` `app_link_reconnect_handler`, `ffi.rs`
+    `router_register_app_link_reconnect_handler`, `cffi.rs`'s binding and the
+    inbound request callback of a held link: comments still name today's
+    addresses (`rfed.delivery`, `rfed.channel.subscribe`,
+    `rfed.notify.register`, "the soft-cut transition").
+  - Not overlap: the router's propagation carrier (`PropagationCarrier`,
+    `set_propagation_carrier`, `upload_via_carrier`), LXMF's own terms with
+    nothing of RFed in it (answer 3); `msgpack_keys.rs` is parity.
+- Left outside the apps, not touched: test-harnesses/distro-pipeline's
+  `stage3.mjs` and `probe_channel.mjs` read `rfedDeliveryDest`, which the web no
+  longer has.
+- Every stage's checks again, on the M5 with RFed-python 6eaf429 (its rfed/
+  md5s as the build session's copy):
+  - Stages 1 and 2 (`tests/rfed_device/run.sh`): 86 of 86.
+  - Stage 3: the carrier checks 13 of 13 (run `stage8-s3-092728`); compile-only
+    builds for an iOS device and for Android, again after the proof went;
+    unit tests on the M1: app-links 124, retichat-ffi 96, retichat-jni 59 (60 before the
+    proof's test went), Android 934 (935 before the gate's test went), iOS
+    Swift 68 of 71 (the 3 that need the simulator framework, as before) and
+    the outbox's files again after the proof went (DistroOutboxTests 81,
+    DistroOutboxWiringTests 21, DistroSyncMigrationTests 2, DistroOfflineTests
+    13, DistroChannelsFFITests 17).
+  - Stage 4, iOS (`tests/stage8/check4_ios.sh`, new: stage 4's checks as one
+    script, the app's sends made on its screens with the UI driver): 13 of
+    13. Today's node judged of an old version and the default taken; chats
+    both ways with the stock peer, one through A's propagation while the
+    peer was away; a wake through the Apple bridge into the file and the chat
+    taken at the next start; a channel joined and posted on the app's
+    screens, the device's post pushed to it; the device's Distro taken on the
+    Identity screen, and the app's next join as Distro Sync to the device.
+  - Stage 5, Android (`tests/stage8/check5_android.sh`): 14 of 14 on the
+    emulator, and 14 of 14 on the Pixel 5 (phone.sh before, point, back: its
+    data folder and settings as backed up, its radios as they were).
+  - Stage 6: 46 of 46; the web's `npm run test:full` 1518 of 1519, none failed
+    (one skipped: it needs the repository's history).
+  - Stage 7, with the deletions and the proof's removal built: Android 16 of
+    16, iOS 17 of 17 (runs `stage7-110410`, `stage7-112150`), web 24 of 25.
+    The web's one failure: after `/forget` at B (backup switched off) B kept
+    W's empty silent record, because the page's close of that link never left
+    it. Settings' save reconnects right after the give-up, and the page's
+    disconnect stops its exchange interface with the close still queued
+    (`lib/rns/interfaces/post_interface.js` `disconnect()` lets an exchange
+    in flight land and sends nothing queued). B dropped the link at its own
+    timeout, about ten minutes later. Today's web loses queued closes at every
+    reconnect the same way. Not fixed here (Reticulum-post's transport, not
+    the move): reconnect only when a connection setting changed, or have the
+    interface send what is queued before it stops. The phones close the link
+    after `/forget` at once (iOS `ops.close`, Android `RfedLink.drop`); not
+    run on a device.
+- Found by the re-runs and fixed (tests only):
+  - stage 7's rig started the web's gateway after A and B had announced, so
+    the gateway learned their link addresses only by path requests; stock RNS
+    1.5.2 batches in-flight path requests in every instance, transport or
+    not, and answers them with itself as next hop (Transport.py 1862-1880,
+    2430-2455). Every link request to A through the gateway was lost until A
+    announced again; this was the first run's "not explained" of the morning.
+    `s7.sh web-start` now starts A and B again after the gateway (8e4d071).
+  - The web check left A stopped when it ended early, so the Android check
+    after it found no home; it starts A again now (8e4d071).
+  - The iOS app kept the backup an earlier run named (its preferences), so it
+    did not ask; the check clears it first, as the Android check does
+    (8e4d071).
+  - Restarting A and B at one moment, A missed B's announce and named no
+    backup (A knows B only by it): A starts first now, and B once A is up
+    (fa39d1e).
+  - The iOS check's step for the notification extension (798e202) had B wake
+    the device while its registration there was silent, and a silent
+    registration wakes for nothing (RFed.md §7.1). The wake is made while B is
+    active now, and its push is handed to the simulator only after the app
+    made B silent again, as APNs may hand a push over late: the extension's
+    active hello at the backup the wake names makes the registration active
+    behind the app, the extension records that, and the app takes the record
+    at its start and makes B silent again (fa39d1e).
+  - The two new scripts' own faults, found on their first runs: the LXMF
+    peer was started from the wrong folder; the app logs, which keep every
+    run, were cut by time alone, so a line of the day before passed; the
+    scripted device's channel post is plain text, which Retichat does not
+    read, so the push to the app is what is checked; and on iOS a node named
+    on the app's command line (ios.sh start) overrides what the app saves, so
+    the default node it took for today's never became home there: the check
+    sets today's node in the app's preferences and starts it with no node
+    named. The notification extension does not run for a push handed to the
+    simulator by `simctl push` (its log: the notification added and shown,
+    no service extension), so stage 7's iOS check writes the extension's
+    record itself and checks the app's side of it (56ab10e; the record,
+    84cb59e).
+- Not checked:
+  - The notification extension's own run on a device: its pull, its active
+    hello at the backup a wake names, its writing of the record, its budget
+    and scheduling; APNs and FCM themselves (pushes go to files; on Android
+    the wake is handed to the app by its debug receiver).
+  - The side-by-side runs beside today's apps (stage 4's iOS 1.36 (37), stage
+    5's beside today's Android): not run again.
+  - On a phone: the backup switched off (`/forget`, then the link closed; on
+    the web `/forget` was answered and the close lost, above), the Settings screens for the backup, switching
+    automatic off and on, a home change asking the new home, `no_backup` from
+    a named node (unit tests cover them); the old-node notice on screen (its
+    log line only); the slow-route paths and the own wake address with a mesh
+    radio.
+  - iOS Swift tests that need the simulator framework (3).
+  - retichat-ffi's `delivery_transient_id_tests` failed twice in one run on
+    the M1 before any change and passed when run again: not looked into.
+
 **The home node names the backup node, 2026-11-25 morning** (app-links
 92bbc53, ce3feb0, 2866139, 51f22b6, f5a18b6; Android 0eb7985, 36c44aa, eecf788,
 55f2dad; iOS 0b9bdd6, 86eb652; web 8380812). James's answer to "Should the phones hear RFed nodes' announces,
@@ -521,7 +682,8 @@ node. Built as §7 now says, in all three clients.
   step, served from it while A was down, and went back.
   - Web 24/24 (the second run). The first run's page never linked A: its
     first link request entered the gateway and never reached A, in the rig's
-    first seconds; not explained. A browser device opened after A restarted
+    first seconds; explained at stage 8 (the gateway, started after A had
+    announced, held a path through an instance that forwards nothing). A browser device opened after A restarted
     linked at once, asked `/backup` and was named B.
   - Android 15/16, after a fault the run found and 55f2dad fixed: take()
     checked the link awaited with AtomicReference.compareAndSet, which
