@@ -63,9 +63,10 @@ mark; a shell "am broadcast -f 0x20 -a $PKG.DEBUG_SIMULATE_FCM_WAKE -n $PKG/.deb
 check "the wake fetched the chat at B" 'waitfor "logged \"onMessageReceived.*and-wake-from-the-backup\"" 90'
 show
 
-# 5. Home started again; a start: home first, then the backup made silent.
-zsh s7.sh home-start; sleep 6
-mark; start
+# 5. Home started again; the way back: on home's announce if the app still runs (from the wake), else
+#    at a start: home first, then the backup made silent. Marked before home starts, to see either.
+mark; zsh s7.sh home-start; sleep 6
+start
 check "back home: the backup silent again" 'waitfor "logged \"RfedBackup.*silent again\"" 300'
 check "B: the device's registration is silent again ($(atB))" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
 check "no contradicting line on the way back" '! logged "stays activated there"'
