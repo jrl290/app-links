@@ -101,10 +101,10 @@ pub fn node_heard(node_identity_hash: &[u8], link: &[u8], app_data: &[u8], hops:
 }
 
 /// Call `heard` with each node's `rfed.link` announce that arrives, a path
-/// response included, as [`node_heard`] gives it. A device picks its backup
-/// node from these: the nearest node other than its home node whose announce
-/// says `backup` (§7.3; "nearest" is fewest hops). One for the process: a
-/// second call replaces what is called.
+/// response included, as [`node_heard`] gives it. A phone hears the node its
+/// home node named as its backup here (see [`backup_named`]), and its home
+/// node and backup node when it watches their link addresses. One for the
+/// process: a second call replaces what is called.
 pub fn on_node_heard(heard: Arc<dyn Fn(String) + Send + Sync>) {
     static HEARD: std::sync::OnceLock<std::sync::Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>> = std::sync::OnceLock::new();
     static INSTALLED: std::sync::Once = std::sync::Once::new();
@@ -129,6 +129,27 @@ pub fn on_node_heard(heard: Arc<dyn Fn(String) + Send + Sync>) {
     });
 }
 
+/// The node at `link` that the home node named as the backup (`/backup`,
+/// §7.3), as [`node_heard`] gives a node: at once when Reticulum holds that
+/// address's newest announce (a path response counts). Otherwise null, once
+/// Reticulum has been asked for a path to it: a phone takes no announce it
+/// did not ask for, but takes the path response, which then comes to
+/// [`on_node_heard`] like any node's announce.
+pub fn backup_named(link: &[u8]) -> Json {
+    let held = Identity::recall(link).and_then(|identity| {
+        let node = identity.hash.clone()?;
+        if rfed::link_address(&node).as_slice() != link {
+            return None; // not a node's link address
+        }
+        let hops = Transport::has_path(link).then(|| Transport::hops_to(link));
+        node_heard(&node, link, &Identity::recall_app_data(link)?, hops)
+    });
+    held.unwrap_or_else(|| {
+        Transport::request_path(link, None, None, None, None);
+        Json::Null
+    })
+}
+
 // ── §3.3 Requests and answers ───────────────────────────────────────────────
 
 /// The data of the request a JSON object describes, by its `path`:
@@ -141,7 +162,7 @@ pub fn on_node_heard(heard: Arc<dyn Fn(String) + Send + Sync>) {
 /// {"path": "/distro/register", "distro_key": hex, "signature": hex}
 /// {"path": "/distro/unregister", "distro": hex}
 /// {"path": "/distro/announce", "announce": hex, "ratchet": bool}
-/// {"path": "/distro/pull" or "/forget"}
+/// {"path": "/distro/pull", "/forget" or "/backup"}
 /// {"path": "/distro/sync", "data": hex}
 /// {"path": "/notify/register", "alias_key": hex, "bridge": hex|null}
 /// {"path": "/notify/unregister", "wake_address": hex, "bridge": hex|null}
@@ -163,7 +184,7 @@ pub fn request(object: &str) -> Result<(String, Vec<u8>), String> {
         rfed::path::DISTRO_REGISTER => rfed::distro_register(&fixed(&value, "distro_key")?, &fixed(&value, "signature")?),
         rfed::path::DISTRO_UNREGISTER => rfed::distro_unregister(&fixed(&value, "distro")?),
         rfed::path::DISTRO_ANNOUNCE => rfed::distro_announce(&bytes_of(&value, "announce")?, flag(&value, "ratchet")?),
-        rfed::path::DISTRO_PULL | rfed::path::FORGET => rfed::nothing(),
+        rfed::path::DISTRO_PULL | rfed::path::FORGET | rfed::path::BACKUP => rfed::nothing(),
         rfed::path::DISTRO_SYNC => rfed::distro_sync(&bytes_of(&value, "data")?),
         rfed::path::NOTIFY_REGISTER => {
             let bridge: Option<Address> = optional(&value, "bridge")?;
@@ -193,11 +214,14 @@ fn hello_json(answer: &HelloAnswer) -> Json {
 
 /// The node's answer to the request on `path`, read: `{"ok": true}` with what
 /// it carries, or `{"ok": false, "reason": ...}`. The hello's answer carries
-/// its six lists; a pull's, `items` (hex) and `more`; LXMF's `/get`, its own
-/// answer as `answer` (hex, the msgpack LXMF gave).
+/// its six lists; a pull's, `items` (hex) and `more`; `/backup`'s, `link`, the
+/// link address of the node named (hex, null when none); LXMF's `/get`, its
+/// own answer as `answer` (hex, the msgpack LXMF gave).
 pub fn read(path: &str, answer: &[u8]) -> Json {
     match path {
         rfed::path::HELLO => HelloAnswer::read(answer).map_or_else(|e| not_accepted(&e), |a| hello_json(&a)),
+        rfed::path::BACKUP => rfed::read_backup(answer)
+            .map_or_else(|e| not_accepted(&e), |link| json!({"ok": true, "link": link.map(|l| hex(&l))})),
         rfed::path::CHANNEL_PULL | rfed::path::DISTRO_PULL => Page::read(answer).map_or_else(
             |e| not_accepted(&e),
             |page| json!({"ok": true, "items": page.items.iter().map(|i| hex(i)).collect::<Vec<_>>(), "more": page.more}),
@@ -610,5 +634,41 @@ mod tests {
         let heard = node_heard(&[1; 16], &[2; 16], &old, Some(1)).expect("an old link announce");
         assert_eq!((heard["version"].clone(), heard["usable"].clone(), heard["backup"].clone()), (json!(2), json!(false), json!(false)));
         assert_eq!(node_heard(&[1; 16], &[2; 16], b"not msgpack", Some(1)), None);
+    }
+
+    #[test]
+    fn the_backup_request_says_nothing_and_its_answer_names_a_link_address_or_none() {
+        assert_eq!(request(&json!({"path": "/backup"}).to_string()).unwrap(), ("/backup".to_owned(), vec![0xc0]));
+        let mut named = vec![0x92, 0xc3, 0xc4, 16];
+        named.extend([7; 16]);
+        assert_eq!(read("/backup", &named), json!({"ok": true, "link": "07".repeat(16)}));
+        assert_eq!(read("/backup", &[0x92, 0xc3, 0xc0]), json!({"ok": true, "link": null}));
+        let refused = read("/backup", &[0x92, 0xc2, 0xa8, b'n', b'o', b'_', b'h', b'e', b'l', b'l', b'o']);
+        assert_eq!(refused, json!({"ok": false, "reason": "no_hello"}));
+        assert_eq!(read("/backup", &[0x92, 0xc3, 0xc4, 2, 1, 2])["ok"], json!(false), "two bytes are no link address");
+        assert_eq!(read("/backup", &[0x91, 0xc3])["ok"], json!(false), "true alone names nothing");
+    }
+
+    #[test]
+    fn a_named_backup_is_handed_over_at_once_when_its_announce_is_held() {
+        let pack = |items: Vec<rmpv::Value>| {
+            let mut out = Vec::new();
+            rmpv::encode::write_value(&mut out, &rmpv::Value::Array(items)).unwrap();
+            out
+        };
+        let takes = pack(vec![rmpv::Value::Binary(b"named".to_vec()), rmpv::Value::Nil, rmpv::Value::from(3u32), rmpv::Value::Boolean(true)]);
+        let backup = Identity::new(true);
+        let node = backup.hash.clone().unwrap();
+        let link = rfed::link_address(&node);
+        Identity::remember_destination(&link, &backup.get_public_key().unwrap(), Some(takes.clone())).unwrap();
+        let heard = backup_named(&link);
+        assert_eq!((heard["node"].clone(), heard["link"].clone(), heard["backup"].clone(), heard["usable"].clone()),
+                   (json!(hex(&node)), json!(hex(&link)), json!(true), json!(true)));
+        // The same identity's other address is no node's link address.
+        let other = rfed::propagation_address(&node);
+        Identity::remember_destination(&other, &backup.get_public_key().unwrap(), Some(takes)).unwrap();
+        assert_eq!(backup_named(&other), Json::Null);
+        // Nothing held: null, and a path is asked for.
+        assert_eq!(backup_named(&[0x5a; 16]), Json::Null);
     }
 }

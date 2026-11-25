@@ -61,6 +61,10 @@ pub mod path {
     pub const PROPAGATION_UPLOAD: &str = "/propagation/upload";
     pub const PROPAGATION_GET: &str = "/propagation/get";
     pub const FORGET: &str = "/forget";
+    /// Device to node: which node the node names as the device's backup
+    /// (§7.3). James's decision of 2026-11-25; the form is the one proposed
+    /// to the standard, not yet in RFed.md.
+    pub const BACKUP: &str = "/backup";
     /// Node to device, on the device's link.
     pub const CHANNEL_DELIVERY: &str = "/channel/delivery";
     /// Node to device, on the device's link.
@@ -344,6 +348,17 @@ fn accepted(answer: &[u8]) -> Result<Vec<Value>, NotAccepted> {
 /// pulls and `/propagation/get`.
 pub fn read_accepted(answer: &[u8]) -> Result<(), NotAccepted> {
     accepted(answer).map(|_| ())
+}
+
+/// The answer to `/backup` (§7.3): `[true, node]`, `node` the link address of
+/// the node the answering node names as the device's backup, or nil when it
+/// knows none.
+pub fn read_backup(answer: &[u8]) -> Result<Option<Address>, NotAccepted> {
+    match accepted(answer)?.first() {
+        Some(Value::Nil) => Ok(None),
+        Some(node) => as_address(node).map(Some).ok_or(NotAccepted::Unreadable("not a link address")),
+        None => Err(NotAccepted::Unreadable("no node")),
+    }
 }
 
 /// What the hello's answer says, by position (§3.2).
