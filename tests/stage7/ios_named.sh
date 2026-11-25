@@ -59,7 +59,8 @@ show
 # 4. Home started again; a start: home first, then the backup made silent.
 zsh s7.sh home-start; sleep 6
 stop; launch
-check "back home: the backup silent again" 'waitfor "logged \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
+# The way back comes on home's announce if the app still runs, else at the start after it: either log.
+check "back home: the backup silent again" 'waitfor "cat $RUN/ios-*.log | grep -qE \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
 check "B: the device's registration is silent again" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
 show
 
