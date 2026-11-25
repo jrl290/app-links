@@ -519,14 +519,15 @@ nothing deployed.
 - For the standard (the standard session's file): §5.5 gives a device no
   rule for a Distro Sync refused `too_large`, a refusal that will not change.
   The apps and the web keep it owed and send it again each time the link
-  comes up.
+  comes up. The Pixel showed the same for `not_registered`: owed sent-copies
+  for a Distro the device no longer holds (stage 5 above).
 - Today's node and the web: the web never registered a wake there, so
   answer 5 has nothing to send. Its channel subscriptions and Distro
   registration at today's node expire.
 
 **Stage 5, Android, 2026-11-24 evening** (Android 18caf3b, a0bf814, 69e05e9, ab56300;
 app-links 4b21a25; iOS 6123651, 47251f1, d249998). Checked on the M5's
-emulator; the Pixel 5 not yet (below).
+emulator, then on the Pixel 5 (below).
 
 - Android 18caf3b: the same move as iOS, in Kotlin: RfedLink with the hello,
   the two pushes and the switch from an old-version node (a toast, then the
@@ -639,10 +640,54 @@ emulator; the Pixel 5 not yet (below).
   process thaws (a broadcast, the activity coming forward), the blocked TCP
   read returns EINTR and Reticulum-rust's TCP read loop takes the interface
   offline; it reconnects about 5 s later. Today's app has the same code.
-- Not checked: the Pixel 5 (it has 0.1.17, whose store is version 18; this branch's
-  store is version 19, from 0.1.18, and `phone.sh` is run only when the
-  two match); the notification extension (no
-  real device); a real FCM or APNs push (the bridges write to a file).
+- The Pixel 5, 2026-11-24 night (app-links tests/stage5: `p5.sh` for the
+  rig, `phone_update.sh`; RFed-python tests/apps `phone.sh` and
+  `android.sh`):
+  - Its store was version 19 already. Its 0.1.17 was built from 4195938,
+    which has DirectUploadMigration, and its database read version 19. So
+    the phone test was never blocked: the "store 18" said here before was
+    wrong. On James's "Yes, update it" the phone went to 0.1.18 all the
+    same: the M5's debug build of 3596f08, the release commit, which differs
+    from 4195938 by the version numbers alone and is signed with the same
+    debug key. It went on as `phone.sh` would do it: a backup first, the
+    radios off and no network shown before the install, no process started,
+    every data file unchanged (108), the radios put back, the app left
+    stopped.
+  - `phone.sh` then put the branch's build on it, with its own data and its
+    radios off, reaching the rig alone over USB (run stage5p-222627):
+    - the hello accepted at once, on a fast connection;
+    - LXMF stamped at 8;
+    - its 8 channels, joined at its old node of version 1, moved to the new
+      node and subscribed there;
+    - the old FCM removal sent at start 1 and proved by the bridge, the
+      token held in the new form, and the relay through the bridge;
+    - chats both ways with the stock LXMF client, direct;
+    - a channel joined and posted: its own echo, and the post pushed to the
+      scripted device;
+    - a Distro made on the scripted device, imported, registered and
+      announced, and a join on the phone as Distro Sync, proved and pushed
+      to the device;
+    - with the app stopped, a propagated message woke it through its one
+      relay. The bridge proved the wake at the first try and wrote it to its
+      file; that push's wake, handed to the worker, brought the hello (LXMF
+      listed) and the message within 2.5 s.
+  - `phone.sh back` then put 0.1.18 and every data file back (108, all as
+    in the backup), with the radios as they were.
+  - Not repeated on the phone: the side-by-side part with today's node and
+    today's app (done on the emulator).
+  - Found on the phone: its own data held two owed sent-copies (§17.11) for
+    a Distro it no longer holds. At the link's coming-up they went as
+    Distro Sync, and the node refused both `not_registered`. They stay owed,
+    so they go again, and are refused again, at every coming-up. The log
+    line misreports the refusal as "its packet was reported lost (the
+    receipt timed out)". Not fixed: it is the same gap as `too_large` in
+    the standard's §5.5 (stage 6 below). An owed Distro Sync needs a rule
+    for a refusal that will not change.
+  - An artifact of the check: `phone.sh point` sets the node before the
+    first start, so "the old node told once to forget this device's wakes"
+    was the new node. In a real upgrade it is the node the user had.
+- Not checked: the notification extension (no real device); a real FCM or
+  APNs push (the bridges write to a file).
 
 **Stage 4, iOS, 2026-11-24 evening** (LXMF-rust a2bbad3; app-links 6c24d55;
 iOS 96fdd69, 6f0ebd3, bb13fc0). Checked on the M5; the source tests under
