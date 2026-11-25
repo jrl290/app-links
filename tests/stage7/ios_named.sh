@@ -1,0 +1,70 @@
+#!/bin/zsh
+# The backup node the home node names (RFed.md §7.3, item 25; app-links APPS-NEW-PROTOCOL-PLAN.md §7),
+# in the iOS app, on the M5's simulator (RFed-side-by-side, the moved app of stages 4 and 5 with its own
+# data) and stage 7's two-node rig: s7.sh start, then p_device.mjs as P at the backup node B.
+#   ios_named.sh
+# The app starts with Automatic Backup Node on, the default, and no node named (its stage-7 runs gave B
+# as a launch argument only). Home A names B, its one peer that takes backup. What arrived
+# is read from the app's own store (its App Group's default.store), the device's registration at B
+# from B's store. The wake, which on iOS goes through the notification extension, is not checked here.
+# The waits are bounds of this check, not of the app.
+cd ~/Offline/apps-new-protocol
+RUN=$(cat s7.path); B=$(cat $RUN/backup-node.hash)
+SIM=4FD95E41-E14F-4FEA-A8A9-B39BEDF93525; APP=com.newendian.Retichat; PY=~/Offline/Reticulum/.venv/bin/python
+CH=public.stage4
+STORE="$(xcrun simctl get_app_container $SIM $APP groups | awk '{print $2}')/Library/Application Support/default.store"
+pass=0; fail=0
+check() { if eval "$2"; then echo "$(date +%T) PASS $1"; pass=$((pass+1)); else echo "$(date +%T) FAIL $1"; fail=$((fail+1)); fi; }
+waitfor() { local end=$((SECONDS+$2)); until eval "$1" || [ $SECONDS -ge $end ]; do sleep 2; done; eval "$1"; }
+N=0
+launch() {
+  N=$((N+1)); LOG=$RUN/ios-$N.log
+  nohup $PY -u ~/Offline/Reticulum/RFed-python/tests/apps/console.py $LOG xcrun simctl launch --console-pty $SIM $APP \
+    -default_tcp_enabled NO -auto_interface_enabled NO -rtnode_bluetooth_enabled NO -filter_strangers NO \
+    > /dev/null 2>&1 < /dev/null &
+}
+stop() { xcrun simctl terminate $SIM $APP 2>/dev/null; pkill -f "console.py $RUN/ios-" 2>/dev/null; sleep 2; }
+logged() { grep -qE "$1" $LOG 2>/dev/null; }
+show() { grep -E "RfedBackup|RfedHello" $LOG | grep -vE "Notice|Debug" | cut -c1-200 | tail -6 | sed 's/^/    /'; }
+atB() { sqlite3 "file:$RUN/backup-node/rfed.db?mode=ro" "select active from devices where lower(hex(address)) = '$ME'"; }
+stored() { sqlite3 "file:$STORE?mode=ro" "select count(*) from $1 where ZCONTENT like '%$2%'"; }
+
+stop
+# 1. Home's hello; home asked, and B, the node it names, taken and brought in step at once.
+launch
+check "home named B, and the app took it" 'waitfor "logged \"the backup node home named: ${B:0:8}\"" 120'
+check "the backup brought in step" 'waitfor "logged \"in step at the backup ${B:0:8}: brought\"" 120'
+# The app's LXMF address: its registration at B, the one that is neither P's nor the Android app's.
+PADDR=$(grep -m1 '"event":"ready"' $RUN/P.out | grep -oE '"lxmfDest":"[0-9a-f]{32}"' | cut -d'"' -f4)
+ME=$(sqlite3 "file:$RUN/backup-node/rfed.db?mode=ro" "select lower(hex(address)) from devices order by hello desc" | grep -v -e "$PADDR" -e d4db273983fb4935ef93dfdd0da61572 | head -1)
+echo "app $ME; backup B $B"
+check "B: the device's registration is silent" '[ -n "$ME" ] && [ "$(atB)" = 0 ]'
+show
+echo "JOIN $CH" >> $RUN/P.commands; sleep 4
+
+# 2. Home stopped; a post (P, at B) and a chat (the stock LXMF peer, at B) meanwhile.
+zsh s7.sh home-stop; sleep 3
+echo "POST $CH ios-while-home-down" >> $RUN/P.commands
+echo "PROPAGATE $ME ios-chat-while-home-down" > $RUN/peer/commands
+check "the peer's chat taken by B's LXMF" 'waitfor "grep -q \"SENT [0-9a-f]* .ios-chat-while-home-down.\" $RUN/peer.log" 60'
+
+# 3. A start with home down: home first, then the backup serves with since; what arrived meanwhile.
+stop; launch
+check "home cannot be linked: the backup serves" 'waitfor "logged \"over: home cannot be linked; the backup ${B:0:8} serves\"" 180'
+check "B: the device's registration is active" 'waitfor "[ \"\$(atB)\" = 1 ]" 20'
+check "the post made while home was down, from B" 'waitfor "[ \$(stored ZCHANNELMESSAGEENTITY ios-while-home-down) -ge 1 ]" 90'
+check "the chat sent while home was down, from B's LXMF" 'waitfor "[ \$(stored ZMESSAGEENTITY ios-chat-while-home-down) -ge 1 ]" 120'
+show
+
+# 4. Home started again; a start: home first, then the backup made silent.
+zsh s7.sh home-start; sleep 6
+stop; launch
+check "back home: the backup silent again" 'waitfor "logged \"back: what waited at the backup ${B:0:8} pulled; its registration is silent\"" 300'
+check "B: the device's registration is silent again" 'waitfor "[ \"\$(atB)\" = 0 ]" 20'
+show
+
+# 5. After: a post at B reaches the app through home (node peer sync B to A).
+echo "POST $CH ios-after-back" >> $RUN/P.commands
+check "P's post at B reached the app through home" 'waitfor "[ \$(stored ZCHANNELMESSAGEENTITY ios-after-back) -ge 1 ]" 120'
+stop
+echo "$pass passed, $fail failed"

@@ -79,25 +79,17 @@ const CH = "public.webbackup";
 const allLines = [];
 
 try {
-    // 1. W at home A; its backup, B: chosen automatically if B's announce reaches it, else given in Settings.
+    // 1. W at home A; its backup, B: named by A at the first hello A accepts (/backup, RFed.md §7.3,
+    //    item 25), Automatic backup node being on by default. B is A's one peer that takes backup.
     let W = await open({ reset: "1", identity: IDENT });
     const id = await ev(W, "window.Debug.identity()");
     const device = id.lxmfDest;
     say(`W: address ${device}; home A ${A.slice(0, 8)}, backup B ${B.slice(0, 8)}`);
     check(await waitFor(() => W.lines.some((l) => HELLO.test(l)), 180000, "hello"), "W: its hello at home A accepted");
-    const chosen = await waitFor(async () => (await eventOf(W, "rfed-backup-chosen")).length, 30000, "an automatic choice");
-    if (chosen) check((await eventOf(W, "rfed-backup-chosen")).some((d) => d.node === B.slice(0, 8)), "W: B chosen automatically");
-    else {
-        say("  B's announce did not reach W: B is given in Settings, the user's choice");
-        await W.page.evaluate(async (b) => {
-            const app = window.Debug.app;
-            app.state.showSettings = true; app.render();
-            document.getElementById("cfg-backup-on").checked = true;
-            document.getElementById("cfg-backup-node").value = b;
-            await app._saveSettings();
-        }, B);
-        check(await waitFor(async () => (await ev(W, "window.Debug.client.backupState()"))?.node === B, 30000, "the user's choice"), "W: B is the backup, by the user's choice");
-    }
+    check(await waitFor(() => W.lines.some((l) => /\/backup answered in/.test(l)), 30000, "/backup"), "W: home A asked /backup, and answered");
+    check(await waitFor(async () => (await eventOf(W, "rfed-backup-chosen")).some((d) => d.node === B.slice(0, 8)), 60000, "B named"),
+        "W: B, the node A named, is the backup");
+    check((await ev(W, "window.Debug.client.backupState()"))?.automatic === true, "W: Automatic backup node is on (the default)");
 
     // 2. In step: a channel joined; at B a silent registration that holds it.
     const subs0 = handledAtB("/channel/subscribe");
