@@ -427,6 +427,103 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Stage 6, the web, 2026-11-24 night** (Retichat-js ea18f27, 19660f4; app-links
+tests/stage6). Checked in headless Chromium on the M5 against the new node,
+through a private PHP node and its gateway rnsd, everything on 127.0.0.1;
+nothing deployed.
+
+- Retichat-js ea18f27, the move:
+  - lib/rfed.js (new, MIT): a device's forms, ported shape for shape from
+    src/rfed.rs, with its tests' vectors in rfed.test.mjs. None of it is in
+    lib/rns, the browser's Reticulum stack, which carries Mark Qvist's
+    notice. lib/rns/link.js changes by one option passed on: a request sent
+    as a Resource tells its first advertisement, as sendResource does, so
+    the "never left" ruling (2026-10-10) holds for a large Distro Sync.
+  - app.js: only a node that announces version 3 on rfed.link is used; a
+    chosen node of an old version gives way to the default node, and the
+    user is told under the status dot in the apps' words until they dismiss
+    it. rfed.link identifies, then says hello, and is used only once the
+    hello is accepted; a refused hello closes it; a hello a day old is said
+    again before the next request. The run after each hello goes in James's
+    order, one at a time, the newest parked. The two pushes are answered
+    `[true]`, `[false,"failed"]` or `[false,"invalid"]`. Channels: subscribed
+    with wake false; a post stamped at the announce's cost or the hello's VIP
+    cost; pulls by pages, at most 8 at a hello, as the phones. Distro Sync
+    goes by `/distro/sync`, proved by its `[true]`, stamped at the RFed node's
+    LXMF cost less its flexibility. `/forget` goes when Settings change the
+    node (before the change) and when the identity is deleted. An LXMF
+    upload is stamped at the announce's cost less its flexibility (§8), 8 at
+    the new node; the web stamped at the full 16, 256 times the work in a
+    browser. DEFAULT_CONFIG's node is the test network's 555b6730 until
+    release, as for the apps.
+  - Gone: the per-aspect destinations, the rfed.delivery inbox, the stream
+    opens, `_bindRfedLinkForDistroPush`, the `/delivery` and `/notify` pushes,
+    the signed payloads, the old answers and pages, the stamp cost from the
+    subscribe answer, and the Distro Sync proof inside an upload. The web had
+    no caller of `/distro/list` or `/notify/clear`.
+- Retichat-js 19660f4, found by the browser check: the page did not boot
+  ("Buffer is not defined"). lib/rfed.js hashed the push paths at load, and
+  in a browser the hash needs the global Buffer, which app.js sets only once
+  its imports have run. npm test runs under Node, which always has a Buffer,
+  so it cannot see this. The boot gates (RETICHAT_BOOT_TESTS=1, which
+  deploy.sh always runs) can.
+- Tests: 29 files moved to the new forms, and rfed.test.mjs added (22 tests
+  on rfed.rs's vectors). npm test: 1457 pass, 0 fail, the 26 boot-gate tests
+  skipped as before. The boot gates were also run once on the M1: 50 of 50.
+  A sub-agent moved the client and its tests; I read its report and the
+  diff, and ran both suites again myself.
+- Checks on the M5 (tests/stage6: `s6.sh`, `web_check.mjs`), 46 of 46 on a
+  fresh rig (run stage6-215217). Two browser devices, A and B, with the
+  scripted device and the stock LXMF peer:
+  - A pointed at today's node: found it of version 2, used the default, its
+    hello accepted there. B did the same from Settings, after its `/forget`
+    at the new node. A did it again in the real page, with the notice on
+    screen (screenshot in the session notes).
+  - LXMF stamped at 8, from the live announce.
+  - A channel: subscribed; posts both ways between A and B as
+    `/channel/delivery`; A's post was pushed to the scripted device too.
+  - Chats with the stock LXMF client: direct both ways, and a propagated one
+    pushed live as `/lxmf/delivery`.
+  - A Distro held by A and B: registered and announced. A join and a leave
+    each went as Distro Sync, proved by `[true]` and pushed to the other,
+    which applied it.
+  - A closed: 30 posts and a chat waited at the node. At A's next start the
+    hello listed them; A pulled the posts in 2 pages and the chat by LXMF's
+    `/get`.
+  - `/forget` when Settings changed the node and when the identity was
+    deleted. After B's, its next hello registered its channel and Distro
+    again and handed in the Distro's announce.
+  - Nothing of today's protocol reached the node, and there was no page
+    error. The pages reached only 127.0.0.1, and esm.sh for the importmap's
+    pinned libraries, as deploy.sh's boot gate does.
+  - The first runs failed on faults of the check itself, now fixed: the
+    scripted device posts plain text, which Retichat does not read; a
+    channel name had no root; a post raced B's subscription.
+- For stage 8, left by the move: lib/distro_sync.js's proof, claim and
+  sealed upload (only `sealForSync` is used), with the entries' `syncSig`
+  still made and not read; lib/distro_outbox.js `syncProofKept`;
+  `ChannelStore.stampCost` and `setStampCost`; in lib/rns/rfed_channel.js
+  `rfedDeliveryDestHash`, `rfedChannel*DestHash` and `channelDeliveryHash`;
+  the `aspects` parameter of `_ensureRfedLink` and `_getRfedDest`;
+  `_uploadOwed`'s send on a newer link (rfed.link is never replaced while
+  open); and two test-harnesses scripts that read `rfedDeliveryDest`
+  (distro-pipeline/stage3.mjs, probe_channel.mjs).
+- Not checked in the browser:
+  - a post stamped at a cost (the rig's node asks none);
+  - "Load earlier messages" on screen (its unit tests are moved);
+  - a Distro Sync large enough to go as a Resource;
+  - a direct message that falls back to propagation (the stamp target was
+    checked at 8);
+  - a deployed PHP host's headers (the boot gates check the .htaccess
+    policy).
+- For the standard (the standard session's file): §5.5 gives a device no
+  rule for a Distro Sync refused `too_large`, a refusal that will not change.
+  The apps and the web keep it owed and send it again each time the link
+  comes up.
+- Today's node and the web: the web never registered a wake there, so
+  answer 5 has nothing to send. Its channel subscriptions and Distro
+  registration at today's node expire.
+
 **Stage 5, Android, 2026-11-24 evening** (Android 18caf3b, a0bf814, 69e05e9, ab56300;
 app-links 4b21a25; iOS 6123651, 47251f1, d249998). Checked on the M5's
 emulator; the Pixel 5 not yet (below).
