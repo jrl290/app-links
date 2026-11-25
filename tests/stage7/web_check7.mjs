@@ -140,9 +140,11 @@ try {
         await app._saveSettings();
     });
     check(await waitFor(() => handledAtB("/forget") > f0, 60000, "/forget at B"), "B: /forget when backup was switched off");
-    // RFed-python's /forget ends the channels, Distros and relays and keeps the device's own row
-    // (its hello and active flag) until it expires: what is checked is that nothing is registered.
+    // RFed.md §3.6 and §7.1 (RFed-spec-next 6d8c458): /forget ends what W has registered at B, and its
+    // registration lasts while W holds its link there; W closes that link after /forget, and with it B
+    // keeps no record of W.
     check(await waitFor(() => registeredAtB(device) === 0, 10000, "nothing registered at B"), `B: nothing of W's is registered there (${registeredAtB(device)} left)`);
+    check(await waitFor(() => atB(device) === "none", 20000, "no record of W at B"), `B: no record of W once its link there closed (${atB(device)})`);
     allLines.push(...W.lines);
     check(!allLines.some((l) => l.startsWith("pageerror")), "no page error");
 } catch (e) {
