@@ -81,6 +81,54 @@ pub fn node(node_identity_hash: &[u8]) -> Json {
     })
 }
 
+// ── §7 The nodes a device hears, for its backup ─────────────────────────────
+
+/// What one node's `rfed.link` announce says, as [`on_node_heard`] hands it
+/// over: `{"node": identity hash, "link": link address, "name", "version",
+/// "backup", "usable", "hops"}`, `hops` null when Reticulum holds no path to
+/// the address. None when the app_data is not a link announce (§2).
+pub fn node_heard(node_identity_hash: &[u8], link: &[u8], app_data: &[u8], hops: Option<u8>) -> Option<Json> {
+    let announce = rfed::NodeAnnounce::read(app_data)?;
+    Some(json!({
+        "node": hex(node_identity_hash),
+        "link": hex(link),
+        "name": announce.name,
+        "version": announce.version,
+        "backup": announce.backup,
+        "usable": announce.usable(),
+        "hops": hops,
+    }))
+}
+
+/// Call `heard` with each node's `rfed.link` announce that arrives, a path
+/// response included, as [`node_heard`] gives it. A device picks its backup
+/// node from these: the nearest node other than its home node whose announce
+/// says `backup` (§7.3; "nearest" is fewest hops). One for the process: a
+/// second call replaces what is called.
+pub fn on_node_heard(heard: Arc<dyn Fn(String) + Send + Sync>) {
+    static HEARD: std::sync::OnceLock<std::sync::Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>> = std::sync::OnceLock::new();
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    let slot = HEARD.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut held) = slot.lock() {
+        *held = Some(heard);
+    }
+    INSTALLED.call_once(|| {
+        Transport::register_announce_handler(AnnounceHandler {
+            aspect_filter: Some(format!("{}.{}", rfed::APP_NAME, rfed::LINK_ASPECT)),
+            receive_path_responses: true,
+            callback: Arc::new(|address: &[u8], identity: &Identity, app_data: &[u8], _hash: Option<Vec<u8>>, _path_response: bool| {
+                let Some(node) = identity.hash.as_deref() else { return };
+                let hops = Transport::has_path(address).then(|| Transport::hops_to(address));
+                let Some(said) = node_heard(node, address, app_data, hops) else { return };
+                let call = HEARD.get().and_then(|slot| slot.lock().ok().and_then(|held| held.clone()));
+                if let Some(call) = call {
+                    call(said.to_string());
+                }
+            }),
+        });
+    });
+}
+
 // ── §3.3 Requests and answers ───────────────────────────────────────────────
 
 /// The data of the request a JSON object describes, by its `path`:
@@ -539,5 +587,28 @@ mod tests {
         assert_eq!(opened, json!({"ok": true, "node": "05".repeat(16), "message": "06".repeat(32), "channel": null, "names_home": true}));
         let other: Json = serde_json::from_str(&open_wake(&alias, &encrypted, &[[9; 16]])).unwrap();
         assert_eq!(other["names_home"], json!(false));
+    }
+
+    #[test]
+    fn a_heard_node_says_its_version_its_backup_and_its_hops() {
+        let pack = |items: Vec<rmpv::Value>| {
+            let mut out = Vec::new();
+            rmpv::encode::write_value(&mut out, &rmpv::Value::Array(items)).unwrap();
+            out
+        };
+        let bin = |b: &[u8]| rmpv::Value::Binary(b.to_vec());
+        let takes = pack(vec![bin(b"backup"), rmpv::Value::Nil, rmpv::Value::from(3u32), rmpv::Value::Boolean(true)]);
+        let heard = node_heard(&[1; 16], &[2; 16], &takes, Some(2)).expect("a link announce");
+        assert_eq!(heard, json!({"node": "01".repeat(16), "link": "02".repeat(16), "name": "backup", "version": 3,
+                                 "backup": true, "usable": true, "hops": 2}));
+        let refuses = pack(vec![bin(b"home"), rmpv::Value::from(8u32), rmpv::Value::from(3u32), rmpv::Value::Boolean(false)]);
+        let heard = node_heard(&[1; 16], &[2; 16], &refuses, None).expect("a link announce");
+        assert_eq!(heard["backup"], json!(false));
+        assert_eq!(heard["hops"], json!(null), "no path held: no hop count");
+        // Today's node: read for its version, never usable, never a backup.
+        let old = pack(vec![bin(b"old"), rmpv::Value::from(8u32), rmpv::Value::from(2u32), rmpv::Value::from(16u32), rmpv::Value::from(256u32)]);
+        let heard = node_heard(&[1; 16], &[2; 16], &old, Some(1)).expect("an old link announce");
+        assert_eq!((heard["version"].clone(), heard["usable"].clone(), heard["backup"].clone()), (json!(2), json!(false), json!(false)));
+        assert_eq!(node_heard(&[1; 16], &[2; 16], b"not msgpack", Some(1)), None);
     }
 }

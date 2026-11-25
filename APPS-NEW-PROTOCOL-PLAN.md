@@ -218,6 +218,61 @@ node; silent again when home is back; `/forget` at a node given up.
 - Phones and web: new in each app: the backup node in settings, the second
   link when registrations change, the switch over and back.
 
+How each client does it (stage 7). The words are the standard's §7.3; this
+says where the clients keep what and which events drive it. No timer, no
+retry: each step follows an event, and a step that fails waits for the next
+event.
+
+- Kept across restarts: backup on or off (on by default); the user's
+  backup node, if one was chosen; the automatic choice, once made; whether
+  the backup is activated; when the device last heard from its home node
+  (the last answer or push on its link there); and what was last brought to
+  the backup (its lists and the time of that hello).
+- The backup node is the user's choice, or else the automatic one, never
+  the home node, and none while backup is off. The automatic choice is made
+  when a backup is first wanted: among the version-3 nodes heard in this
+  run whose announce says `backup`, other than home, the fewest hops, then
+  the first heard. With none heard yet, the first such announce is the event
+  that makes it. It is kept until the user changes it, or until the node
+  answers `no_backup`.
+- In step: after the run that follows a hello at home, and after any change
+  to the device's own registrations (a channel joined or left, the Distro
+  registered or removed, a relay added or taken off), when the lists differ
+  from what was last brought to the backup, or that hello is a day old or
+  more. The app links to the backup with a silent hello (active while the
+  backup is activated), sends the same differences as after a hello at home
+  (channels with their wake flags, the Distro and its announce by §5.2's
+  rules, the relays), pulls nothing, and closes the link. One run at a
+  time; a change during a run asks for one more after it. Home and backup
+  hold the same relays.
+- Over: at a start or a wake, the app links home, as today. If that link
+  cannot be made (it never comes up, or closes before the hello is
+  answered) and a backup is known, home is down as the app sees it. The
+  app then links to the backup with an active hello and `since`, the seconds
+  since it last heard from home. It records the backup as activated, and
+  runs the whole run after a hello there. A refused hello at home is an
+  answer, not a home that is down.
+- While the backup is activated, it is the node in use: posts, Distro Sync,
+  registrations, LXMF (the carrier and `/get`) and wakes naming it go there.
+  The app links home again at each start, each wake, and each time it hears
+  the home node's announce.
+- Back: at the first hello home answers while the backup is activated, the
+  app links to the backup with a silent hello, pulls what that answer lists
+  as waiting, closes the link, and records the backup as silent. Saying the
+  silent hello first leaves nothing queued at the backup.
+- Wakes: a wake may name home or the backup. One naming the backup links
+  there with an active hello.
+- Giving up a node (another home or backup chosen, backup switched off, or
+  `no_backup`): link there with a hello, active or silent as it was there,
+  pull what waits, then `/forget`, also when the hello was refused. Today's
+  change of home sends `/forget` without the pull; the pull is added. When
+  the identity is removed: `/forget` at home and at the backup, and
+  `/unregister` at each bridge.
+- Settings, on the three: under the RFed node, a Backup node switch (on),
+  and a Backup RFed node field. Empty means automatic, shown with the node
+  chosen; a 32-hex entry is the user's choice. A line says which node is in
+  use while the backup is activated.
+
 ### §8 LXMF propagation
 
 The standard: on the link, `/propagation/upload` `[timebase, [message]]`
