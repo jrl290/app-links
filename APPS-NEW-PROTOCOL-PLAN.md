@@ -494,8 +494,8 @@ The three points raised from stage 1 are settled in the standard at
 ## 8. Where it stands
 
 **The home node names the backup node, 2026-11-25 morning** (app-links
-92bbc53, ce3feb0; Android 0eb7985, 36c44aa, eecf788; iOS 0b9bdd6, 86eb652;
-web 8380812). James's answer to "Should the phones hear RFed nodes' announces,
+92bbc53, ce3feb0, 2866139, 51f22b6, f5a18b6; Android 0eb7985, 36c44aa, eecf788,
+55f2dad; iOS 0b9bdd6, 86eb652; web 8380812). James's answer to "Should the phones hear RFed nodes' announces,
 so they can pick a backup themselves?" was: "Have the phone query the RFed node
 for a backup node. It gets set on the phone automatically. User gets a setting
 that enables automatic backup node". A brief went to the standard's keeper
@@ -514,8 +514,29 @@ node. Built as §7 now says, in all three clients.
   1496 tests (its 38 backup tests: the request's form, the node named taken
   at once or from its announce, the refusals, Settings); the JNI and FFI
   crates type-check.
-- The M5 checks (`tests/stage7`: `web_check7.mjs` now expects B named by A;
-  `android_named.sh`, `ios_named.sh`) wait for the node to answer `/backup`.
+- On the M5, 2026-11-25 07:12 to 08:10, with RFed-python 6eaf429 (the node
+  answering `/backup`; its rfed/ md5s checked before and after) and stage 7's
+  two-node rig (`tests/stage7`: `web_check7.mjs`, `android_named.sh`,
+  `ios_named.sh`): A named B to every client, each took it, brought it in
+  step, served from it while A was down, and went back.
+  - Web 24/24 (the second run). The first run's page never linked A: its
+    first link request entered the gateway and never reached A, in the rig's
+    first seconds; not explained. A browser device opened after A restarted
+    linked at once, asked `/backup` and was named B.
+  - Android 15/16, after a fault the run found and 55f2dad fixed: take()
+    checked the link awaited with AtomicReference.compareAndSet, which
+    compares by identity, so the node named was never taken (the unit tests,
+    on the source, could not see it). Also the check marked its time by the
+    M5's clock while the emulator's ran about 10 s behind (2866139).
+  - iOS 10/11.
+  - The one failure on each phone is the check's, not the app's: the app
+    still running went back the moment A returned (Android 07:58:20, iOS
+    08:05:02, "silent again" in their logs, B's store silent), before the
+    check's next start, after which it looked. The checks now see either
+    (51f22b6, f5a18b6); not run again.
+- Not checked: the phones' Settings screens (the switch, the node named
+  shown), switching automatic off and on, a home change asking the new home,
+  and `no_backup` from a named node, on a device (the unit tests cover them).
 
 **Stage 7, backup, 2026-11-25 early** (app-links a889426, the design in §7
 above; Retichat-js 574aabd; Retichat-android a96bf57, 74ae138, 4dad802,
