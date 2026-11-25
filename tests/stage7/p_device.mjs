@@ -16,6 +16,8 @@ const CMDS = `${RUN}/${NAME}.commands`;
 writeFileSync(CMDS, "");
 const say = (o) => console.log("@@" + JSON.stringify(o));
 const browser = await chromium.launch({ headless: true });
+// Ended by s7.sh stop (SIGTERM): the browser closes with it, and nothing is left running.
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { browser.close().finally(() => process.exit(0)); });
 const ctx = await browser.newContext();
 await ctx.route("**/*", (route) => {
     const u = new URL(route.request().url());

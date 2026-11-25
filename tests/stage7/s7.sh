@@ -68,7 +68,7 @@ stop)
   RUN=$(cat s7.path)
   echo QUIT >> $RUN/device/commands 2>/dev/null; echo QUIT > $RUN/peer/commands 2>/dev/null & sleep 2
   pkill -f "tail -f $RUN/device/commands"; pkill -f "examples/rfed_device $RUN"
-  for p in peer device backup-node web gateway php; do [ -f $RUN/$p.pid ] && kill $(cat $RUN/$p.pid) 2>/dev/null && echo "stopped $p"; done
+  for p in P peer device backup-node web gateway php; do [ -f $RUN/$p.pid ] && kill $(cat $RUN/$p.pid) 2>/dev/null && echo "stopped $p"; done
   zsh s4w/Retichat-ios/tests/stage4/rig.sh stop $RUN
   ;;
 *) sed -n 2,11p $0 ;;
