@@ -55,6 +55,16 @@ web-start)
   sleep 4
   for p in php gateway web; do printf '%-8s pid %s %s\n' $p $(cat $RUN/$p.pid) $(alive $RUN/$p.pid); done
   /usr/bin/curl -s -m 3 -o /dev/null -w "php node /health: HTTP %{http_code}\n" http://127.0.0.1:8090/health
+  # A and B announced before this gateway was up, so the gateway would learn their addresses only by
+  # path requests, and stock RNS 1.5.2 can answer one with a path through an instance that forwards
+  # nothing (in-flight path requests batched in every instance, transport or not: Transport.py
+  # 1862-1880 and 2430-2455). Link requests sent that way are lost until the node announces again
+  # (stage 8's first run). So both start again here, and their own announces reach the gateway.
+  kill $(cat $RUN/new-node.pid) $(cat $RUN/backup-node.pid); sleep 2
+  (cd $RFED_PY && nohup $PY -u -m rfed --config $RUN/new-node --rnsconfig $RUN/new-node/rns >> $RUN/new-node.log 2>&1 < /dev/null & echo $! > $RUN/new-node.pid)
+  (cd $RFED_PY && nohup $PY -u -m rfed --config $RUN/backup-node --rnsconfig $RUN/backup-node/rns >> $RUN/backup-node.log 2>&1 < /dev/null & echo $! > $RUN/backup-node.pid)
+  sleep 4
+  for p in new-node backup-node; do printf '%-12s pid %s %s, started again after the gateway\n' $p $(cat $RUN/$p.pid) $(alive $RUN/$p.pid); done
   ;;
 home-stop)
   RUN=$(cat s7.path); kill $(cat $RUN/new-node.pid) && echo "stopped the home node A at $(date +%T)"

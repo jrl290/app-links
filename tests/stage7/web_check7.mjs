@@ -77,6 +77,8 @@ const eventOf = (w, kind) => ev(w, `window.Debug.events.filter((e) => e.kind ===
 const HELLO = /RFed link link active: hello accepted/;
 const CH = "public.webbackup";
 const allLines = [];
+// Set while this check has home A stopped, so a check that stops early starts it again for the next one.
+let homeDown = false;
 
 try {
     // 1. W at home A; its backup, B: named by A at the first hello A accepts (/backup, RFed.md §7.3,
@@ -101,7 +103,7 @@ try {
     check(pj?.result?.channelHash === joined.channelHash, "P (at B) joined the same channel");
 
     // 3. Home stopped; a post and a chat reach B meanwhile.
-    say(s7("home-stop"));
+    say(s7("home-stop")); homeDown = true;
     await sleep(3000);
     check((await p(`POST ${CH} web-while-home-down-1`, "post"))?.result?.id, "P posted at B while home was down");
     peer(`PROPAGATE ${device} web-chat-while-home-down`);
@@ -124,7 +126,7 @@ try {
     check(await waitFor(async () => (await p(`MSGS ${CH}`, "msgs"))?.result?.includes("web-on-the-backup"), 30000, "W's post at P"), "W's post through B reached P");
 
     // 6. Home started again: W goes back.
-    say(s7("home-start"));
+    say(s7("home-start")); homeDown = false;
     check(await waitFor(async () => (await eventOf(W, "rfed-backup-back")).length, 240000, "back"), "W: back home, B silent again");
     check(await waitFor(() => atB(device) === "silent", 10000, "silent at B"), `B: W's registration is silent again (${atB(device)})`);
     await sleep(3000);
@@ -150,6 +152,7 @@ try {
 } catch (e) {
     check(false, `the check stopped: ${e?.stack ?? e}`);
 } finally {
+    if (homeDown) say(s7("home-start"));
     say(`requests blocked (not 127.0.0.1 or esm.sh): ${[...blocked].join(", ") || "none"}`);
     await browser.close();
     const failed = results.filter(([ok]) => !ok);

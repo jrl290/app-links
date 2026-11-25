@@ -3,8 +3,9 @@
 # in the iOS app, on the M5's simulator (RFed-side-by-side, the moved app of stages 4 and 5 with its own
 # data) and stage 7's two-node rig: s7.sh start, then p_device.mjs as P at the backup node B.
 #   ios_named.sh
-# The app starts with Automatic Backup Node on, the default, and no node named (its stage-7 runs gave B
-# as a launch argument only). Home A names B, its one peer that takes backup. What arrived
+# The app starts with Automatic Backup Node on, the default, and no backup kept: what an earlier run
+# kept (the node home named, what was brought there) is removed first, since B's store is new each run.
+# Home A names B, its one peer that takes backup. What arrived
 # is read from the app's own store (its App Group's default.store), the device's registration at B
 # from B's store. The wake, which on iOS goes through the notification extension, is not checked here.
 # The waits are bounds of this check, not of the app.
@@ -30,6 +31,16 @@ atB() { sqlite3 "file:$RUN/backup-node/rfed.db?mode=ro" "select active from devi
 stored() { sqlite3 "file:$STORE?mode=ro" "select count(*) from $1 where ZCONTENT like '%$2%'"; }
 
 stop
+# No backup kept: the app's preference removed with the simulator shut down (as ios.sh's point edits
+# it), and no activation left by the notification extension in the app group.
+PLIST="$(xcrun simctl get_app_container $SIM $APP data)/Library/Preferences/$APP.plist"
+GROUP=$(xcrun simctl get_app_container $SIM $APP groups | awk '$1 == "group.com.newendian.Retichat" {print $2}')
+xcrun simctl shutdown $SIM
+/usr/libexec/PlistBuddy -c "Delete :rfed_backup_kept" "$PLIST" > /dev/null 2>&1
+rm -f "$GROUP/rfed_backup_activated.txt"
+xcrun simctl boot $SIM; xcrun simctl bootstatus $SIM -b > /dev/null
+check "no backup kept at the start" '! plutil -p "$PLIST" | grep -q rfed_backup_kept'
+
 # 1. Home's hello; home asked, and B, the node it names, taken and brought in step at once.
 launch
 check "home named B, and the app took it" 'waitfor "logged \"the backup node home named: ${B:0:8}\"" 120'
