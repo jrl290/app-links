@@ -493,6 +493,31 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**The default node is the version-3 node on the NAS, 2026-11-27** (asked
+by the master session; James, 11-27: "New version is the priority", then
+"Yes, go ahead" to starting the node; iOS 47d4c48, Android cf3a86b,
+web f550fce). The three apps' default node (iOS
+`UserPreferences.defaultRfedNodeIdentityHash`, Android
+`UserPreferences.DEFAULT_RFED_NODE_IDENTITY_HASH`, the web's
+`DEFAULT_CONFIG.rfedNodeHash`) is `832d63a2f55608637f96c934497417fb`, the
+node started beside today's on the NAS (container `rfed-python`), in place
+of the private test network's `555b6730…`. Its rfed.link `e3d936c4…` and
+lxmf.propagation `5eccac3c…`, as the master session gave them, are the ones
+RNS derives from that identity (checked here); the apps derive them as
+before, and nothing else in them names the default node. iOS's test of the
+derived propagation expects `5eccac3c…` now. The push bridges' `rfed.push`
+addresses (iOS `PushBridgeConfig.plist`, Android's) are unchanged: they come
+after James's phone check. Unit tests on the M1: iOS
+`RfedDerivedHashesTests` passed, the web's `npm test` 1497 passed, none
+failed (26 skipped: the boot gates), Android 934 passed, none failed. Not run: any rig
+or device check. The new node is production, and the rigs still give their
+own node the test identity, so every check that relies on the default node
+(each stage's "today's node judged of an old version: the default node",
+and stage 7's home A) now names a node the rig does not run: run as they
+are, those checks would point the apps at the production node. Before they
+run again, the rig's own copy of each app needs the test node in place of
+the default (the M5's build copies, and the web folder the rig serves).
+
 **The web's lost close, fixed, 2026-11-25** (web 628c513, on James's word
 after stage 8: "send the queue first"). `PostInterface.disconnect()` lets the
 exchange in flight land, sends what is queued in a last exchange, and says
