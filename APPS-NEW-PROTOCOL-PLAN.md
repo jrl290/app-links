@@ -506,8 +506,14 @@ lxmf.propagation `5eccac3c…`, as the master session gave them, are the ones
 RNS derives from that identity (checked here); the apps derive them as
 before, and nothing else in them names the default node. iOS's test of the
 derived propagation expects `5eccac3c…` now. The push bridges' `rfed.push`
-addresses (iOS `PushBridgeConfig.plist`, Android's) are unchanged: they come
-after James's phone check. Unit tests on the M1: iOS
+addresses are in no tracked file: the bridges were swapped the same day, and
+their addresses go into the untracked release files at release time
+("Before a release", in the stage 4 iOS entry below). iOS's example file of
+those settings (`PushBridgeConfig.plist.example`, and the README) names
+`PushBridgeAddress` now, the one key the branch's iOS code reads, in place of
+today's two (iOS 73a7b21); Android's example already did. Android's code
+still has readers of today's two keys that nothing calls
+(`FcmBridgeHashes.registrationHex`, `relayHex`), left as they are. Unit tests on the M1: iOS
 `RfedDerivedHashesTests` passed, the web's `npm test` 1497 passed, none
 failed (26 skipped: the boot gates), Android 934 passed, none failed. Not run: any rig
 or device check. The new node is production, and the rigs still give their
@@ -1145,8 +1151,19 @@ Retichat-ios/tests are not moved yet.
   slow-route paths and the own wake address with a mesh radio (no radio in a
   simulator); the source tests under tests/, which still pin the old forms.
 - Before a release: the default node constant (`555b6730...`, the private
-  network's node) becomes the NAS node's; the release PushBridgeConfig.plist
-  needs `PushBridgeAddress`, the bridge's rfed.push.
+  network's node) becomes the NAS node's (done 2026-11-27, the first entry
+  of this section); the release PushBridgeConfig.plist needs
+  `PushBridgeAddress`, the bridge's rfed.push.
+  - Since the bridges were swapped (2026-11-27, James: "Yes, swap them"):
+    at release time, add `PushBridgeAddress` to
+    `Retichat-ios/Retichat/PushBridgeConfig.plist` and
+    `Retichat-android/app/src/main/assets/PushBridgeConfig.json` in the M1's
+    main checkouts, beside today's keys. Not before: the releases build from
+    those checkouts, which stay untouched until then, and the files are
+    untracked, so they stay where they are through the merge.
+  - The values go in no tracked file: these two files are kept out of git
+    for a reason. They are in STATUS.md under "BRIDGES SWAPPED 11-27", and
+    the master session hands them over at release.
 
 **Stage 1, built and checked 2026-11-24** (app-links b59a55b, 15680d2).
 
