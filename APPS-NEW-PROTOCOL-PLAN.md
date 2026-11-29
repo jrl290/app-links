@@ -493,6 +493,41 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**The real push, 2026-11-29: failed, the two nodes made to pair, then passed**
+(step 5 of the order below).
+
+- James's Galaxy, attached to the M1: a debug build of main, 0.1.20 (22), over
+  its 0.1.18 with `adb install -r`, identity and database kept (backup in
+  `device-backups/galaxy-s23-retichat-0.1.18-2026-11-29`). Its first start
+  ran the move (the old node told to forget its wakes, the token in the new
+  form at the Google bridge, the relay registered at the new node), and the
+  new node then woke it 13 times in 8 s, every wake received: the push path
+  of the new protocol works.
+- First check, 10:55 EST: no notification. A message from an app of the old
+  version, sent once the Galaxy's app was closed, stayed at the old node:
+  the two nodes did not pair for LXMF in production, so the old node's copy
+  never reached the new node, and §5's "the two LXMF nodes peer" did not
+  hold. Each node already held LXMF's most peers, 20, from the public
+  network (the private rigs have no public nodes, so they paired there).
+- The fix, on James's "Yes, apply it" after a test on the M5's private
+  network: each node lists the other's `lxmf.propagation` address as a
+  static LXMF peer (today's node `[peering] propagation_peers`, the new node
+  `[propagation] static_peers`), both restarted 18:17-18:19 UTC. RFed
+  aa86324 has the same lines in the two templates and in `deploy/NAS.md`.
+  Stock LXMF 1.1.1 never syncs a static peer whose identity it could not
+  recall when it activated it; the new node knew it, and its log after the
+  start must not say `Could not recall identity`.
+- Second check, 14:22 EST: notified ("Just received it"). The old app's
+  message waited 4.4 minutes at the old node for its turn with the new node
+  (the old node passes to its 21 peers one at a time, every few minutes
+  each), then the new node woke the Galaxy in 18 s. So between an app of the
+  old version and a moved app that is closed, a message notifies about 2
+  minutes late on average and about 6 at worst; between moved apps, within
+  seconds. Messages held at the old node before the pairing stay there
+  (each store queues a message only for the peers it had when it came).
+- Left as before: Android signed, iOS uploaded, the push through TestFlight
+  on an iPhone, then the GitHub release.
+
 **Merged, pushed, the web deployed, the release builds checked, 2026-11-29**
 (James, to "Merge and release in this order?": "Yes, go ahead"; the order is
 the entry below).
