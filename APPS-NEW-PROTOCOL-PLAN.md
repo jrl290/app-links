@@ -493,6 +493,116 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Ready to merge and release, 2026-11-29** (asked by the master session on
+11-28, after James asked whether RFed was done: get the moved apps ready to
+merge and release, and stop before any merge into main, push, release or web
+deploy, each of which is his word).
+
+- Main brought into the branches by merge commits; nothing rewritten (no
+  branch is pushed). Android e2afe8e takes main's servers list (cf9cf33), the
+  0.1.19 (21) bump (7a78d19) and its release artifacts (874c093). iOS 47e21c1
+  takes the servers list (4413665) and the 1.37 (38) bump (1e30c05); the
+  project file took both sides (the bump in the four configurations, and the
+  extension's `RfedProtocol.swift`). Every file main changed is main's on the
+  branch, and every file the branch changed is the branch's. app-links,
+  LXMF-rust, Retichat-js and Reticulum-rust: main had nothing new. So each
+  branch is now its repo's main plus its own commits, and each merge into
+  main is a fast-forward.
+- Checks run again:
+  - Unit tests on the M1: Android 941 passed, none failed (934 before, plus
+    main's 7 servers-list tests); iOS Swift 71 of 71 (the three FFI tests
+    against a Mac Catalyst build of retichat-ffi from the branch); app-links
+    124, retichat-ffi 96 (2 ignored), retichat-jni 59, LXMF-rust 216, all
+    passed; the web's `npm test` 1497 passed, none failed (26 skipped: the
+    boot gates, run on the M5 under `test:full` below).
+  - Today's node and both push bridges (RFed main's rust/, 1b28629) built
+    and tested against the branch's LXMF-rust and app-links: rfed 367,
+    apns-bridge 44, fcm-bridge 39, all passed. Their image builds clone those
+    repos' GitHub main, so their next build takes the branch in. RFed's
+    Cargo.lock gains three lines for app-links (rmpv, serde_json, sha2, each
+    already in it), which CI resolves itself (it builds without `--locked`).
+  - An unsigned release APK of the branch, built on the M1
+    (`:app:assembleRelease`), checked as 0.1.19 was: all 24 RetichatBridge
+    natives added since 0.1.19 and every other one of ours have their `Java_`
+    export in both ABIs' library (152 each; the natives without one are
+    androidx camera and graphics and ML Kit's, in their own libraries); of
+    the 24 callback methods the Rust side calls by name and descriptor, 23
+    are implemented under them after R8, and the 24th (`onPacket`) belongs
+    to `AppLinkPacketCallback`, which nothing registers (as in 0.1.19); 16 KB
+    pages (`zipalign -c -P 16`, LOAD 0x4000); arm64-v8a and armeabi-v7a; the
+    packaged library is the one built. Room stays at 19 (no entity, DAO or
+    migration changed since 0.1.18).
+  - On the M5: the branch synced to `s4w` as before, and the rig's test node
+    (555b6730…) put back in place of the default (832d63a2…, production) in
+    the three apps' copies (iOS `UserPreferences.swift`, Android
+    `UserPreferences.kt`, the web's `app.js`; nothing else names it). Both
+    builds checked by their strings: the test node in, the production node
+    absent, the servers list in. The rigs' node (the M5's RFed-python,
+    ea57fc1) is production's python/rfed (RFed 1b28629) in every module but
+    `__main__.py` and `node.py`, which differ only by the start-up additions
+    (status.json, `--logfile`, the guard against an empty Reticulum config).
+    - Stages 1 and 2 (`tests/rfed_device/run.sh`): 86 of 86 (`rel-s12-001007`).
+    - Stage 3: the carrier checks 13 of 13 (`rel-s3-001205`); the compile-only
+      iPhone build succeeded.
+    - Stage 4, iOS (`check4_ios.sh`): 14 of 14 (`stage8-s4-002027`). Its first
+      run had 12 of 13 (`stage8-s4-001352`): the check started the stock LXMF
+      peer again right after the offline send, and the peer's one SYNC reached
+      A a second before the app's direct try gave up and its copy reached A
+      (A's log: the peer's `/get` at 00:15:27, the app's `/propagation/upload`
+      at 00:15:28). Both phone checks now bring the peer back only once the
+      library logs "PROPAGATED held by propagation node" (6565d85; iOS gains
+      that check, as Android has).
+    - Stage 5, Android (`check5_android.sh`): 14 of 14 on the emulator and 14
+      of 14 on the Pixel 5 (phone.sh before, point, back: its 108 data files
+      and its settings as backed up, its package and radios as before).
+    - Stage 6: 46 of 46 (`stage6-003016`; no request left for any host but
+      127.0.0.1 and esm.sh); `npm run test:full` 1522 passed, none failed (one
+      skipped, as before: it needs the repository's history).
+    - Stage 7 (the backup the home node names; `stage7-003256`): web 25 of 25
+      (`web_check7.mjs`), Android 16 of 16 (`android_named.sh`), iOS 17 of 17
+      (`ios_named.sh`).
+    - Left on the M5 for a re-run: `rel-s5.sh` (stage 5, the emulator then the
+      Pixel 5) and `rel-s67.sh` (stages 6 and 7) in `~/Offline/apps-new-protocol`;
+      the checks do not install the apps, so stage 4 is `simctl install` into
+      4FD95E41 first, then `check4_ios.sh`. Nothing left running there.
+- The order of the merges and of the web deploy (each step James's word):
+  1. LXMF-rust and app-links: main fast-forwarded to the branch, pushed.
+     Nothing runs from them by itself: the phones build them by path from the
+     M1's checkouts, and RFed's images take them at their next build (checked
+     above).
+  2. The web: Retichat-js main fast-forwarded, pushed, then `./deploy.sh` in
+     the M1's main checkout (retichat.com, then selectiv; it runs `test:full`
+     with the boot gates and reads ../LXMF-rust's shared vectors, so it comes
+     after step 1), then `verify-deploy.sh`. It goes before the phones
+     because it is the one step that can be taken back at once
+     (`./deploy.sh 970e19c`): the new node then carries real users before any
+     phone update, which cannot be taken back once installed.
+  3. The phones, together (iOS's `DefaultEndpointParityTests` reads
+     ../Retichat-android): the bumps as each branch's last commit (proposed
+     Android 0.1.20 (22), iOS 1.38 (39)), main fast-forwarded, both pushed.
+  4. Before the release builds: the six main checkouts on the M1 on main at
+     the new tips (`git branch --show-current` in each: the apps build the
+     sibling Rust by path); `PushBridgeAddress` added to the two untracked
+     files (values in STATUS.md, "BRIDGES SWAPPED 11-27"); for iOS,
+     `security find-identity -v -p codesigning` first.
+  5. A real push before publishing, which no rig has: on James's Galaxy
+     (attached to the M1, running the M1's debug build), a debug build of the
+     merged main installed over it (same key, data kept), a message with the
+     app closed must notify; on iOS, the uploaded build through TestFlight on
+     a phone before review (the notification extension runs only there).
+  6. Release builds as for 0.1.19 and 1.37: James signs Android in Android
+     Studio, and archives and uploads iOS; then the Android checks (cert,
+     versions, the native library against jniLibs, the JNI names, 16 KB
+     pages, Room still 19), the release-artifacts commit, the tag and the
+     GitHub release; and on the M5, on a new emulator (not the rigs', whose
+     app the checks use), the signed APK installed over v0.1.19 with data.
+  7. The old node keeps running beside the new one until the three outside
+     RFed nodes change over (§11), as James decided.
+- Not checked, as before: the notification extension on a device and real
+  APNs and FCM pushes (step 5 above); the side-by-side runs beside today's
+  apps (not run again since stages 4 and 5); on a phone, the backup's
+  settings screens and switching it off and on.
+
 **The default node is the version-3 node on the NAS, 2026-11-27** (asked
 by the master session; James, 11-27: "New version is the priority", then
 "Yes, go ahead" to starting the node; iOS 47d4c48, Android cf3a86b,
