@@ -63,7 +63,9 @@ debug --es op send --es to $PEER --es text S8_first_from_Android_peer_online
 check "a chat to the peer, online" 'waitfor "grep -q S8_first_from_Android_peer_online $RUN/peer.log" 60'
 echo QUIT > $RUN/peer/commands; sleep 4
 mark; debug --es op send --es to $PEER --es text S8_second_from_Android_peer_offline
-check "with the peer offline, the chat goes to A's propagation" 'waitfor "logged \"PROPAGATED|propagated copy\"" 120'
+# Not "propagated copy" or "PROPAGATED uploading": the peer comes back only once A holds the copy, because
+# its one SYNC asks A once (the iOS check, started before that, missed it on 2026-11-29).
+check "with the peer offline, the chat goes to A's propagation" 'waitfor "logged \"PROPAGATED held by propagation node\"" 120'
 # The peer quits with os._exit, keeping nothing it learned: back, it takes what A holds for it on SYNC.
 peer_start; waitfor '[ $(grep -c READY $RUN/peer.log) -ge 2 ]' 30 > /dev/null; echo SYNC > $RUN/peer/commands
 check "the peer, back, gets it from A" 'waitfor "grep -q S8_second_from_Android_peer_offline $RUN/peer.log" 120'

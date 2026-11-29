@@ -95,10 +95,13 @@ drive "[{\"op\":\"tap\",\"type\":\"button\",\"label\":\"Add\",\"index\":0},{\"op
 compose "Message..." S8i_first_from_iOS_peer_online
 check "a chat to the peer, online" 'waitfor "grep -q S8i_first_from_iOS_peer_online $RUN/peer.log" 60'
 echo QUIT > $RUN/peer/commands; sleep 4
-compose "Message..." S8i_second_from_iOS_peer_offline
+mark; compose "Message..." S8i_second_from_iOS_peer_offline
+# The peer comes back only once A holds the app's copy, because its one SYNC asks A once. Started at once,
+# on 2026-11-29 it asked a second before the app's direct try gave up and its copy reached A, and missed it.
+check "with the peer offline, the chat goes to A's propagation" 'waitfor "logged \"PROPAGATED held by propagation node\"" 120'
 # The peer quits with os._exit, keeping nothing it learned: back, it takes what A holds for it on SYNC.
 peer_start; waitfor '[ $(grep -c READY $RUN/peer.log) -ge 2 ]' 30 > /dev/null; echo SYNC > $RUN/peer/commands
-check "with the peer offline the chat went to A's propagation; the peer, back, gets it from A" 'waitfor "grep -q S8i_second_from_iOS_peer_offline $RUN/peer.log" 150'
+check "the peer, back, gets it from A" 'waitfor "grep -q S8i_second_from_iOS_peer_offline $RUN/peer.log" 150'
 
 # 3. A wake through the Apple bridge, its push in a file. The simulator does not run the notification
 #    extension for a push handed over by simctl push (stage 7's ios_named.sh 4b), so the chat is taken at
