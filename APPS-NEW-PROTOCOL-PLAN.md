@@ -532,8 +532,14 @@ The three points raised from stage 1 are settled in the standard at
   budget. Third check, 15:11 EST: from the old app's send to the
   notification on the Galaxy, about 7 s (the old node passed it on 3 s after
   it came, the new node woke the phone at once).
-- Left as before: Android signed, iOS uploaded, the push through TestFlight
-  on an iPhone, then the GitHub release.
+- Android released, 2026-11-29 20:24 UTC: James signed the APK and AAB;
+  both carry the certificate of every release, 0.1.20 (22), and the
+  classes.dex and native libraries of the unsigned build checked above
+  (byte for byte); no database change since v0.1.19. Retichat-android
+  dccc9fa `v0.1.20: release artifacts`, tag v0.1.20, pushed; the GitHub
+  release v0.1.20 is the latest (APK dbd9a242…, AAB 69fbf315…).
+- Left, James's: the Play upload; iOS 1.38 (39) archived and uploaded, and
+  the push through TestFlight on an iPhone before review.
 
 **Merged, pushed, the web deployed, the release builds checked, 2026-11-29**
 (James, to "Merge and release in this order?": "Yes, go ahead"; the order is
