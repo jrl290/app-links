@@ -493,6 +493,56 @@ The three points raised from stage 1 are settled in the standard at
 
 ## 8. Where it stands
 
+**Merged, pushed, the web deployed, the release builds checked, 2026-11-29**
+(James, to "Merge and release in this order?": "Yes, go ahead"; the order is
+the entry below).
+
+- Step 1: LXMF-rust main 4e1b396..a2bbad3 and app-links main
+  8dc3578..021a43a, fast-forwards, pushed.
+- Step 2: Retichat-js main 970e19c..f550fce, pushed, and deployed with
+  `./deploy.sh`: suite green with the boot gates (1523), the boot in headless
+  Chromium, no strays on either node, then retichat.com and selectiv each 63
+  of 63 files as f550fce (`verify-deploy.sh`). Before it, both nodes served
+  9fe664a exactly (61 of 61): 970e19c, the channel order of 11-03, had never
+  been deployed, so it went live with this deploy. Rollback: `./deploy.sh
+  9fe664a`; each node also keeps `~/retichat-web-rollback`. The new node on
+  the NAS: up since 11-28, no error in its log; no web device had linked to
+  it in the first minutes (past midnight).
+- Step 3: the bumps, Android `v0.1.20: version bump` bb45d19 (22) and iOS
+  `Bump iOS app version to 1.38 (39)` e34ad43 (the four configurations);
+  Retichat-android main 874c093..bb45d19 and Retichat-ios main
+  1e30c05..e34ad43, fast-forwards, pushed.
+- Step 4: the six main checkouts on the M1 on main at those tips (Reticulum-rust
+  unchanged at d38cbbf); `PushBridgeAddress` added to the two untracked files
+  beside today's keys (Apple e6f9e2ba…, Google 79f1bedc…; both apps read that
+  key, iOS reads only it); one valid Apple signing identity.
+- Release builds from the main checkouts, unsigned (James signs):
+  - Android `:app:assembleRelease :app:bundleRelease`: 0.1.20 (22), minSdk 31,
+    arm64-v8a and armeabi-v7a, 16 KB pages, the native library the one built
+    from main's sibling Rust, `PushBridgeAddress` in its settings, the
+    production node in its code and not the test node; natives and callbacks
+    as for the branch's build above. classes.dex sha256 1d14e460…: a signed
+    build of the same commit should carry the same.
+  - iOS, an archive with signing off to a scratch folder: ARCHIVE SUCCEEDED,
+    the app and its extension 1.38 (39), `PushBridgeConfig.plist` bundled with
+    `PushBridgeAddress`, the production node in the binary.
+  - The upgrade, on the M5, before James signs: v0.1.19 as published, then
+    this 0.1.20 build over it, both re-signed with a throwaway key (deleted),
+    on a throwaway emulator (deleted) with its network off before any
+    install (ping exit 2). 0.1.19 started cold, identity 3216d4f6…, its chat
+    list on screen; 0.1.20 installed over it started cold with the same
+    identity and screen, its process up, no crash. Its first start ran the
+    move: a new alias and wake address, the old node told once to forget the
+    device (unanswered with no network, so not again, as answer 5 has it),
+    home not linked for want of a network. The notification permission is
+    granted before each start (`pm grant`), or the prompt left by 0.1.19
+    takes the next start's intent and the new build never starts.
+- Left, each James's: Android signed in Android Studio (APK and AAB into
+  `app/release/`), then the checks, the release-artifacts commit, the tag and
+  the GitHub release; iOS archived and uploaded in Xcode; before publishing,
+  the real push (step 5 of the order: his Galaxy attached to the M1, then a
+  debug build of main over its app; iOS through TestFlight).
+
 **Ready to merge and release, 2026-11-29** (asked by the master session on
 11-28, after James asked whether RFed was done: get the moved apps ready to
 merge and release, and stop before any merge into main, push, release or web
@@ -575,7 +625,8 @@ deploy, each of which is his word).
      with the boot gates and reads ../LXMF-rust's shared vectors, so it comes
      after step 1), then `verify-deploy.sh`. It goes before the phones
      because it is the one step that can be taken back at once
-     (`./deploy.sh 970e19c`): the new node then carries real users before any
+     (`./deploy.sh 9fe664a`, what both nodes served before: 970e19c was never
+     deployed): the new node then carries real users before any
      phone update, which cannot be taken back once installed.
   3. The phones, together (iOS's `DefaultEndpointParityTests` reads
      ../Retichat-android): the bumps as each branch's last commit (proposed
