@@ -525,6 +525,13 @@ The three points raised from stage 1 are settled in the standard at
   minutes late on average and about 6 at worst; between moved apps, within
   seconds. Messages held at the old node before the pairing stay there
   (each store queues a message only for the peers it had when it came).
+- The old node then made to push to the new node first (James: "Alter the
+  old node to priority push to our new node"; RFed 0882fcc, deployed 19:57
+  UTC, the old container kept as `rfed-old`): every 24 s round, a static peer
+  lacking something has a sync session of its own, outside the outbound
+  budget. Third check, 15:11 EST: from the old app's send to the
+  notification on the Galaxy, about 7 s (the old node passed it on 3 s after
+  it came, the new node woke the phone at once).
 - Left as before: Android signed, iOS uploaded, the push through TestFlight
   on an iPhone, then the GitHub release.
 
